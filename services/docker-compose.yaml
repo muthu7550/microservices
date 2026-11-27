@@ -1,0 +1,165 @@
+version: '3.8'
+
+services:
+  # -------------------------------------------------------------
+  # Databases & Cache
+  # -------------------------------------------------------------
+  mongo:
+    image: mongo:7.0
+    container_name: ecommerce-mongo
+    restart: always
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    networks:
+      - ecommerce-network
+
+  redis:
+    image: redis:7.2-alpine
+    container_name: ecommerce-redis
+    restart: always
+    ports:
+      - "6379:6379"
+    networks:
+      - ecommerce-network
+
+  # -------------------------------------------------------------
+  # Microservices
+  # -------------------------------------------------------------
+  user-service:
+    build:
+      context: ./user-service
+      dockerfile: Dockerfile
+    container_name: ecommerce-user-service
+    restart: on-failure
+    ports:
+      - "5001:5001"
+    environment:
+      - PORT=5001
+      - NODE_ENV=production
+      - JWT_SECRET=supersecret_ecommerce_jwt_secret_key_2026_secure
+      - JWT_EXPIRE=7d
+      - MONGO_URI=mongodb://mongo:27017/ecommerce_users
+    depends_on:
+      - mongo
+    networks:
+      - ecommerce-network
+
+  product-service:
+    build:
+      context: ./product-service
+      dockerfile: Dockerfile
+    container_name: ecommerce-product-service
+    restart: on-failure
+    ports:
+      - "5002:5002"
+    environment:
+      - PORT=5002
+      - NODE_ENV=production
+      - JWT_SECRET=supersecret_ecommerce_jwt_secret_key_2026_secure
+      - MONGO_URI=mongodb://mongo:27017/ecommerce_products
+    depends_on:
+      - mongo
+    networks:
+      - ecommerce-network
+
+  order-service:
+    build:
+      context: ./order-service
+      dockerfile: Dockerfile
+    container_name: ecommerce-order-service
+    restart: on-failure
+    ports:
+      - "5003:5003"
+    environment:
+      - PORT=5003
+      - NODE_ENV=production
+      - JWT_SECRET=supersecret_ecommerce_jwt_secret_key_2026_secure
+      - MONGO_URI=mongodb://mongo:27017/ecommerce_orders
+      - PRODUCT_SERVICE_URL=http://product-service:5002
+      - PAYMENT_SERVICE_URL=http://payment-service:5004
+      - NOTIFICATION_SERVICE_URL=http://notification-service:5005
+    depends_on:
+      - mongo
+      - product-service
+      - notification-service
+    networks:
+      - ecommerce-network
+
+  payment-service:
+    build:
+      context: ./payment-service
+      dockerfile: Dockerfile
+    container_name: ecommerce-payment-service
+    restart: on-failure
+    ports:
+      - "5004:5004"
+    environment:
+      - PORT=5004
+      - NODE_ENV=production
+      - JWT_SECRET=supersecret_ecommerce_jwt_secret_key_2026_secure
+      - MONGO_URI=mongodb://mongo:27017/ecommerce_payments
+      - ORDER_SERVICE_URL=http://order-service:5003
+      - NOTIFICATION_SERVICE_URL=http://notification-service:5005
+    depends_on:
+      - mongo
+      - order-service
+      - notification-service
+    networks:
+      - ecommerce-network
+
+  notification-service:
+    build:
+      context: ./notification-service
+      dockerfile: Dockerfile
+    container_name: ecommerce-notification-service
+    restart: on-failure
+    ports:
+      - "5005:5005"
+    environment:
+      - PORT=5005
+      - NODE_ENV=production
+      - JWT_SECRET=supersecret_ecommerce_jwt_secret_key_2026_secure
+      - MONGO_URI=mongodb://mongo:27017/ecommerce_notifications
+    depends_on:
+      - mongo
+    networks:
+      - ecommerce-network
+
+  # -------------------------------------------------------------
+  # API Gateway (Public Entrypoint)
+  # -------------------------------------------------------------
+  api-gateway:
+    build:
+      context: ../api-gateway
+      dockerfile: Dockerfile
+    container_name: ecommerce-api-gateway
+    restart: on-failure
+    ports:
+      - "5000:5000"
+    environment:
+      - PORT=5000
+      - NODE_ENV=production
+      - JWT_SECRET=supersecret_ecommerce_jwt_secret_key_2026_secure
+      - USER_SERVICE_URL=http://user-service:5001
+      - PRODUCT_SERVICE_URL=http://product-service:5002
+      - ORDER_SERVICE_URL=http://order-service:5003
+      - PAYMENT_SERVICE_URL=http://payment-service:5004
+      - NOTIFICATION_SERVICE_URL=http://notification-service:5005
+    depends_on:
+      - user-service
+      - product-service
+      - order-service
+      - payment-service
+      - notification-service
+    networks:
+      - ecommerce-network
+
+networks:
+  ecommerce-network:
+    driver: bridge
+
+volumes:
+  mongo_data:
+    driver: local

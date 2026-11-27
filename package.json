@@ -1,0 +1,26 @@
+{
+  "name": "ecommerce-microservices",
+  "version": "1.0.0",
+  "description": "Full-fledged E-Commerce Microservices Platform with API Gateway, Auth, Product, Order, Payment, and Notification services",
+  "scripts": {
+    "install:all": "node scripts/install-all.js",
+    "dev": "node scripts/dev.js",
+    "dev:frontend": "node scripts/dev-frontend.js",
+    "dev:all": "node scripts/dev-all.js",
+    "seed": "node scripts/seed.js",
+    "test:frontend": "node scripts/test-frontend.js",
+    "test:e2e": "node scripts/test-e2e.js",
+    "docker:up": "docker compose -f services/docker-compose.yaml up --build",
+    "docker:down": "docker compose -f services/docker-compose.yaml down"
+  },
+  "keywords": [
+    "microservices",
+    "ecommerce",
+    "nodejs",
+    "express",
+    "docker",
+    "mongodb"
+  ],
+  "author": "Antigravity",
+  "license": "ISC"
+}
