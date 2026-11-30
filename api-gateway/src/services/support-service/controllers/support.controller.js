@@ -1,25 +1,77 @@
 const mongoose = require('mongoose');
 const SupportTicket = require('../models/SupportTicket');
 
+let dbConnectionPromise = null;
 const isDbConnected = () => mongoose.connection.readyState === 1;
+
+async function ensureDbConnected() {
+  if (mongoose.connection.readyState === 1) return true;
+  if (!dbConnectionPromise) {
+    try {
+      const userDb = require('../../user-service/config/db');
+      dbConnectionPromise = userDb().catch(e => {
+        console.warn('[Support] ensureDbConnected warning:', e.message);
+        return false;
+      });
+    } catch (e) {
+      dbConnectionPromise = Promise.resolve(false);
+    }
+  }
+  await dbConnectionPromise;
+  dbConnectionPromise = null;
+  return mongoose.connection.readyState === 1;
+}
+
+// Broadcast helper for Socket.io
+function broadcastTicketUpdate(req, ticket) {
+  try {
+    const io = req.app?.get('io');
+    if (!io || !ticket) return;
+    if (ticket._id) io.to(ticket._id).emit('ticket_updated', ticket);
+    if (ticket.orderId) io.to(ticket.orderId).emit('ticket_updated', ticket);
+    io.to('agent_room').emit('ticket_updated', ticket);
+    io.emit('ticket_updated', ticket);
+  } catch (e) {
+    console.warn('[Support] Socket broadcast warning:', e.message);
+  }
+}
+
+// Resilient ticket finder supporting both _id and orderId across DB and memory
+async function findTicket(id) {
+  if (!id) return null;
+  await ensureDbConnected();
+
+  let ticket = null;
+  if (isDbConnected()) {
+    try {
+      ticket = await SupportTicket.findOne({
+        $or: [{ _id: id }, { orderId: id }]
+      });
+    } catch (e) {
+      console.warn('[Support] findTicket DB notice:', e.message);
+    }
+  }
+
+  if (!ticket) {
+    ticket = await SupportTicket.mockStore.findById(id);
+  }
+  return ticket;
+}
 
 // Smart AI auto-responder for customer complaints on delivered products
 function generateAIResponse(topic, userText = '', productName = 'product') {
   const text = (userText || '').toLowerCase();
 
-  if (text.includes('human') || text.includes('agent') || text.includes('customer care') || text.includes('executive') || text.includes('talk to someone')) {
+  if (text.includes('human') || text.includes('agent') || text.includes('customer care') || text.includes('executive') || text.includes('talk to someone') || text.includes('call')) {
     return {
-      reply: `I understand you would like to speak directly with our Customer Support Team. I am notifying an available support agent right away to join this chat. Please hold on!`,
+      reply: `I understand you would like to speak directly with our Customer Support Team. I am routing your request to an available live support agent right now. Please hold on!`,
       shouldEscalate: true
     };
   }
 
   if (topic === 'defective') {
     return {
-      reply: `I am very sorry to hear that your ${productName} is defective. To assist you quickly: 
-1. Please check if all packaging protective films and safety locks are removed.
-2. Try power-cycling or testing on an alternate socket/cable.
-3. If still unresponsive, our support agent can immediately approve a free replacement or instant refund! Would you like to connect with a support agent?`,
+      reply: `I am very sorry to hear that your ${productName} is defective. To assist you quickly:\n1. Please check if all packaging protective films and safety locks are removed.\n2. Try power-cycling or testing on an alternate socket/cable.\n3. If still unresponsive, our support agent can immediately approve a free replacement or instant refund! Would you like to connect with a support agent?`,
       shouldEscalate: false
     };
   }
@@ -60,6 +112,7 @@ function generateAIResponse(topic, userText = '', productName = 'product') {
 
 exports.createTicket = async (req, res) => {
   try {
+    await ensureDbConnected();
     const { orderId, productId, productName, topic, description } = req.body;
     const userId = req.user?.id || req.user?._id || req.headers['x-user-id'] || 'user_guest';
     const userName = req.user?.name || req.body.userName || 'Customer';
@@ -84,7 +137,7 @@ exports.createTicket = async (req, res) => {
     ];
 
     const ticketData = {
-      orderId,
+      orderId: resolvedOrderId,
       productId: productId || '',
       productName: productName || 'Delivered Product',
       userId,
@@ -96,13 +149,19 @@ exports.createTicket = async (req, res) => {
       messages
     };
 
+    let ticket;
     if (isDbConnected()) {
-      const ticket = await SupportTicket.create(ticketData);
-      return res.status(201).json({ success: true, message: 'Support ticket initiated', data: ticket });
+      try {
+        ticket = await SupportTicket.create(ticketData);
+      } catch (e) {
+        ticket = await SupportTicket.mockStore.create(ticketData);
+      }
     } else {
-      const ticket = await SupportTicket.mockStore.create(ticketData);
-      return res.status(201).json({ success: true, message: 'Support ticket initiated', data: ticket });
+      ticket = await SupportTicket.mockStore.create(ticketData);
     }
+
+    broadcastTicketUpdate(req, ticket);
+    return res.status(201).json({ success: true, message: 'Support ticket initiated', data: ticket });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }
@@ -110,14 +169,19 @@ exports.createTicket = async (req, res) => {
 
 exports.getMyTickets = async (req, res) => {
   try {
+    await ensureDbConnected();
     const userId = req.user?.id || req.user?._id || req.headers['x-user-id'];
+    let tickets = [];
     if (isDbConnected()) {
-      const tickets = await SupportTicket.find({ userId }).sort({ createdAt: -1 });
-      return res.status(200).json({ success: true, count: tickets.length, data: tickets });
+      try {
+        tickets = await SupportTicket.find(userId ? { userId } : {}).sort({ createdAt: -1 });
+      } catch (e) {
+        tickets = await SupportTicket.mockStore.find(userId ? { userId } : {});
+      }
     } else {
-      const tickets = await SupportTicket.mockStore.find({ userId });
-      return res.status(200).json({ success: true, count: tickets.length, data: tickets });
+      tickets = await SupportTicket.mockStore.find(userId ? { userId } : {});
     }
+    return res.status(200).json({ success: true, count: tickets.length, data: tickets });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }
@@ -125,17 +189,22 @@ exports.getMyTickets = async (req, res) => {
 
 exports.getAllTickets = async (req, res) => {
   try {
+    await ensureDbConnected();
     const { status } = req.query;
     const filter = {};
     if (status) filter.status = status;
 
+    let tickets = [];
     if (isDbConnected()) {
-      const tickets = await SupportTicket.find(filter).sort({ createdAt: -1 });
-      return res.status(200).json({ success: true, count: tickets.length, data: tickets });
+      try {
+        tickets = await SupportTicket.find(filter).sort({ createdAt: -1 });
+      } catch (e) {
+        tickets = await SupportTicket.mockStore.find(filter);
+      }
     } else {
-      const tickets = await SupportTicket.mockStore.find(filter);
-      return res.status(200).json({ success: true, count: tickets.length, data: tickets });
+      tickets = await SupportTicket.mockStore.find(filter);
     }
+    return res.status(200).json({ success: true, count: tickets.length, data: tickets });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }
@@ -144,15 +213,9 @@ exports.getAllTickets = async (req, res) => {
 exports.getTicketById = async (req, res) => {
   try {
     const { id } = req.params;
-    if (isDbConnected()) {
-      const ticket = await SupportTicket.findById(id);
-      if (!ticket) return res.status(404).json({ success: false, message: 'Ticket not found' });
-      return res.status(200).json({ success: true, data: ticket });
-    } else {
-      const ticket = await SupportTicket.mockStore.findById(id);
-      if (!ticket) return res.status(404).json({ success: false, message: 'Ticket not found' });
-      return res.status(200).json({ success: true, data: ticket });
-    }
+    const ticket = await findTicket(id);
+    if (!ticket) return res.status(404).json({ success: false, message: 'Ticket not found' });
+    return res.status(200).json({ success: true, data: ticket });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }
@@ -161,7 +224,7 @@ exports.getTicketById = async (req, res) => {
 exports.addMessage = async (req, res) => {
   try {
     const { id } = req.params;
-    const { text } = req.body;
+    const { text, orderId, topic, productName } = req.body;
     const senderRole = req.user?.role || req.headers['x-user-role'] || 'customer';
     const senderName = req.user?.name || req.body.senderName || (senderRole === 'agent' ? 'Support Agent' : 'Customer');
     const senderType = senderRole === 'agent' || senderRole === 'admin' ? 'agent' : 'customer';
@@ -177,49 +240,71 @@ exports.addMessage = async (req, res) => {
       timestamp: new Date()
     };
 
-    let ticket;
-    if (isDbConnected()) {
-      ticket = await SupportTicket.findById(id);
-    } else {
-      ticket = await SupportTicket.mockStore.findById(id);
-    }
+    let ticket = await findTicket(id);
 
+    // Resilient serverless fallback: if container cold-started, recreate ticket so chat never breaks with 404
     if (!ticket) {
-      return res.status(404).json({ success: false, message: 'Ticket not found' });
+      const resolvedOrderId = orderId || (id.startsWith('ticket_') ? `ORD-${Date.now().toString().slice(-6)}` : id);
+      const fallbackData = {
+        _id: id,
+        orderId: resolvedOrderId,
+        productName: productName || 'Delivered Product',
+        userId: req.user?.id || req.user?._id || req.headers['x-user-id'] || 'user_guest',
+        userEmail: req.user?.email || req.body.userEmail || '',
+        userName: senderName,
+        topic: topic || 'defective',
+        description: `Customer support session for ${productName || 'Order'}`,
+        status: 'AI_HANDLING',
+        messages: []
+      };
+
+      if (isDbConnected()) {
+        try {
+          ticket = await SupportTicket.create(fallbackData);
+        } catch (e) {
+          ticket = await SupportTicket.mockStore.create(fallbackData);
+        }
+      } else {
+        ticket = await SupportTicket.mockStore.create(fallbackData);
+      }
     }
 
-    // Check if customer is asking for human agent
-    const aiAnalysis = generateAIResponse(ticket.topic, text, ticket.productName);
+    // AI auto-response check
+    const ticketTopic = ticket.topic || topic || 'defective';
+    const ticketProd = ticket.productName || productName || 'product';
+    const aiAnalysis = generateAIResponse(ticketTopic, text, ticketProd);
     const shouldEscalate = senderType === 'customer' && (aiAnalysis.shouldEscalate || ticket.status === 'ESCALATED');
 
     let updatedStatus = ticket.status;
     if (senderType === 'agent' && (ticket.status === 'ESCALATED' || ticket.status === 'AI_HANDLING')) {
-      updatedStatus = 'ESCALATED'; // Agent is actively chatting
+      updatedStatus = 'ESCALATED'; // Agent actively chatting
     } else if (shouldEscalate) {
       updatedStatus = 'ESCALATED';
     }
 
     const messagesToAdd = [newMsg];
 
-    // If ticket is still in AI mode and message was from customer without requesting agent
-    if (senderType === 'customer' && ticket.status === 'AI_HANDLING' && !aiAnalysis.shouldEscalate) {
-      messagesToAdd.push({
-        sender: 'ai',
-        senderName: 'ShopZone AI Support',
-        text: aiAnalysis.reply,
-        timestamp: new Date(Date.now() + 600)
-      });
-    } else if (senderType === 'customer' && aiAnalysis.shouldEscalate && ticket.status !== 'ESCALATED') {
-      messagesToAdd.push({
-        sender: 'ai',
-        senderName: 'ShopZone AI Support',
-        text: `Transferring your session to our live Customer Care Support Team... An agent will reply shortly!`,
-        timestamp: new Date(Date.now() + 600)
-      });
+    // If ticket is in AI mode and message was from customer
+    if (senderType === 'customer' && ticket.status !== 'ESCALATED' && ticket.status !== 'RESOLVED' && ticket.status !== 'CLOSED') {
+      if (aiAnalysis.shouldEscalate) {
+        messagesToAdd.push({
+          sender: 'ai',
+          senderName: 'ShopZone AI Support',
+          text: `Transferring your session to our live Customer Care Support Team... A support agent will join and reply shortly!`,
+          timestamp: new Date(Date.now() + 200)
+        });
+      } else {
+        messagesToAdd.push({
+          sender: 'ai',
+          senderName: 'ShopZone AI Support',
+          text: aiAnalysis.reply,
+          timestamp: new Date(Date.now() + 200)
+        });
+      }
     }
 
     let updatedTicket;
-    if (isDbConnected()) {
+    if (ticket.save && typeof ticket.save === 'function') {
       ticket.messages.push(...messagesToAdd);
       ticket.status = updatedStatus;
       if (senderType === 'agent' && !ticket.assignedAgent?.id) {
@@ -233,7 +318,7 @@ exports.addMessage = async (req, res) => {
       updatedTicket = ticket;
     } else {
       for (const m of messagesToAdd) {
-        await SupportTicket.mockStore.addMessage(id, m);
+        await SupportTicket.mockStore.addMessage(ticket._id || id, m);
       }
       const agentUpdate = senderType === 'agent' ? {
         assignedAgent: {
@@ -242,12 +327,13 @@ exports.addMessage = async (req, res) => {
           email: req.user?.email || ''
         }
       } : {};
-      updatedTicket = await SupportTicket.mockStore.update(id, {
+      updatedTicket = await SupportTicket.mockStore.update(ticket._id || id, {
         status: updatedStatus,
         ...agentUpdate
       });
     }
 
+    broadcastTicketUpdate(req, updatedTicket);
     return res.status(200).json({ success: true, data: updatedTicket });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -257,6 +343,11 @@ exports.addMessage = async (req, res) => {
 exports.escalateToAgent = async (req, res) => {
   try {
     const { id } = req.params;
+    let ticket = await findTicket(id);
+    if (!ticket) {
+      return res.status(404).json({ success: false, message: 'Ticket not found' });
+    }
+
     const escalationMsg = {
       sender: 'ai',
       senderName: 'ShopZone AI Support',
@@ -265,18 +356,17 @@ exports.escalateToAgent = async (req, res) => {
     };
 
     let updated;
-    if (isDbConnected()) {
-      const ticket = await SupportTicket.findById(id);
-      if (!ticket) return res.status(404).json({ success: false, message: 'Ticket not found' });
+    if (ticket.save && typeof ticket.save === 'function') {
       ticket.status = 'ESCALATED';
       ticket.messages.push(escalationMsg);
       await ticket.save();
       updated = ticket;
     } else {
-      await SupportTicket.mockStore.addMessage(id, escalationMsg);
-      updated = await SupportTicket.mockStore.update(id, { status: 'ESCALATED' });
+      await SupportTicket.mockStore.addMessage(ticket._id || id, escalationMsg);
+      updated = await SupportTicket.mockStore.update(ticket._id || id, { status: 'ESCALATED' });
     }
 
+    broadcastTicketUpdate(req, updated);
     return res.status(200).json({ success: true, message: 'Transferred to Live Agent', data: updated });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -286,8 +376,13 @@ exports.escalateToAgent = async (req, res) => {
 exports.takeAgentAction = async (req, res) => {
   try {
     const { id } = req.params;
-    const { action, note } = req.body; // e.g. 'REFUND_APPROVED', 'REPLACEMENT_DISPATCHED', 'GOODWILL_CREDIT', 'RESOLVED'
+    const { action, note } = req.body;
     const agentName = req.user?.name || 'Support Agent';
+
+    let ticket = await findTicket(id);
+    if (!ticket) {
+      return res.status(404).json({ success: false, message: 'Ticket not found' });
+    }
 
     let actionText = '';
     if (action === 'REFUND_APPROVED') {
@@ -315,22 +410,21 @@ exports.takeAgentAction = async (req, res) => {
     };
 
     let updated;
-    if (isDbConnected()) {
-      const ticket = await SupportTicket.findById(id);
-      if (!ticket) return res.status(404).json({ success: false, message: 'Ticket not found' });
+    if (ticket.save && typeof ticket.save === 'function') {
       ticket.status = 'RESOLVED';
       ticket.resolution = resolutionData;
       ticket.messages.push(resolutionMsg);
       await ticket.save();
       updated = ticket;
     } else {
-      await SupportTicket.mockStore.addMessage(id, resolutionMsg);
-      updated = await SupportTicket.mockStore.update(id, {
+      await SupportTicket.mockStore.addMessage(ticket._id || id, resolutionMsg);
+      updated = await SupportTicket.mockStore.update(ticket._id || id, {
         status: 'RESOLVED',
         resolution: resolutionData
       });
     }
 
+    broadcastTicketUpdate(req, updated);
     return res.status(200).json({ success: true, message: 'Action processed successfully', data: updated });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });

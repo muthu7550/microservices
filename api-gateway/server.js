@@ -196,8 +196,41 @@ try {
   console.warn('[API Gateway] Background DB connection notice:', e.message);
 }
 
-const server = app.listen(PORT, () => {
-  console.log(`[API Gateway] Running and listening on port ${PORT}`);
+const http = require('http');
+const { Server } = require('socket.io');
+
+const server = http.createServer(app);
+const io = new Server(server, {
+  cors: {
+    origin: '*',
+    methods: ['GET', 'POST']
+  },
+  transports: ['websocket', 'polling']
+});
+
+app.set('io', io);
+
+io.on('connection', (socket) => {
+  socket.on('join_ticket', (ticketId) => {
+    if (ticketId) {
+      socket.join(ticketId);
+    }
+  });
+
+  socket.on('join_agent', () => {
+    socket.join('agent_room');
+  });
+
+  socket.on('ticket_message', (payload) => {
+    if (payload?.ticketId) {
+      io.to(payload.ticketId).emit('ticket_message', payload);
+      io.to('agent_room').emit('ticket_message', payload);
+    }
+  });
+});
+
+server.listen(PORT, () => {
+  console.log(`[API Gateway] Running with Socket.io and listening on port ${PORT}`);
   console.log(`[API Gateway] Routing to User (:5001), Product (:5002), Order (:5003), Payment (:5004), Notification (:5005)`);
 });
 

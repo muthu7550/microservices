@@ -1,10 +1,27 @@
 const mongoose = require('mongoose');
 const Review = require('../models/Review');
 
+let dbConnectionPromise = null;
 const isDbConnected = () => mongoose.connection.readyState === 1;
+
+async function ensureDbConnected() {
+  if (mongoose.connection.readyState === 1) return true;
+  if (!dbConnectionPromise) {
+    try {
+      const userDb = require('../../user-service/config/db');
+      dbConnectionPromise = userDb().catch(e => false);
+    } catch (e) {
+      dbConnectionPromise = Promise.resolve(false);
+    }
+  }
+  await dbConnectionPromise;
+  dbConnectionPromise = null;
+  return mongoose.connection.readyState === 1;
+}
 
 exports.createOrUpdateReview = async (req, res) => {
   try {
+    await ensureDbConnected();
     const { orderId, productId, productName, rating, comment } = req.body;
     const userId = req.user?.id || req.user?._id || req.headers['x-user-id'] || 'user_guest';
     const userName = req.user?.name || req.body.userName || 'Customer';
@@ -47,6 +64,7 @@ exports.createOrUpdateReview = async (req, res) => {
 
 exports.getReviewByOrder = async (req, res) => {
   try {
+    await ensureDbConnected();
     const { orderId } = req.params;
     const userId = req.user?.id || req.user?._id || req.headers['x-user-id'];
 

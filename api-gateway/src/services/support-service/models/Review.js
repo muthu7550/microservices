@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 
 const reviewSchema = new mongoose.Schema({
+  _id: { type: String, default: () => new mongoose.Types.ObjectId().toString() },
   orderId: { type: String, required: true },
   productId: { type: String, default: '' },
   productName: { type: String, default: 'Product' },

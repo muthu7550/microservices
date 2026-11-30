@@ -8,6 +8,7 @@ const messageSchema = new mongoose.Schema({
 });
 
 const supportTicketSchema = new mongoose.Schema({
+  _id: { type: String, default: () => new mongoose.Types.ObjectId().toString() },
   orderId: { type: String, required: true },
   productId: { type: String, default: '' },
   productName: { type: String, default: 'Delivered Product' },
@@ -71,20 +72,21 @@ SupportTicket.mockStore = {
     }).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   },
   async findById(id) {
-    const t = inMemoryTickets.find(item => item._id === id);
+    if (!id) return null;
+    const t = inMemoryTickets.find(item => item._id === id || item.orderId === id);
     return t ? { ...t } : null;
   },
   async update(id, updates) {
-    const idx = inMemoryTickets.findIndex(item => item._id === id);
+    const idx = inMemoryTickets.findIndex(item => item._id === id || item.orderId === id);
     if (idx === -1) return null;
     inMemoryTickets[idx] = { ...inMemoryTickets[idx], ...updates, updatedAt: new Date() };
     return { ...inMemoryTickets[idx] };
   },
   async addMessage(id, msg) {
-    const idx = inMemoryTickets.findIndex(item => item._id === id);
+    const idx = inMemoryTickets.findIndex(item => item._id === id || item.orderId === id);
     if (idx === -1) return null;
     const message = {
-      _id: `msg_${Date.now()}`,
+      _id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       ...msg,
       timestamp: new Date()
     };
