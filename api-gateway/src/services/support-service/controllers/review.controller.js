@@ -6,18 +6,16 @@ const isDbConnected = () => mongoose.connection.readyState === 1;
 exports.createOrUpdateReview = async (req, res) => {
   try {
     const { orderId, productId, productName, rating, comment } = req.body;
-    const userId = req.user?.id || req.user?._id || req.headers['x-user-id'];
+    const userId = req.user?.id || req.user?._id || req.headers['x-user-id'] || 'user_guest';
     const userName = req.user?.name || req.body.userName || 'Customer';
+    const resolvedOrderId = orderId || `ORD-${Date.now().toString().slice(-6)}`;
 
-    if (!orderId) {
-      return res.status(400).json({ success: false, message: 'orderId is required' });
-    }
     if (!rating || rating < 1 || rating > 5) {
       return res.status(400).json({ success: false, message: 'Rating must be between 1 and 5 stars' });
     }
 
     const reviewData = {
-      orderId,
+      orderId: resolvedOrderId,
       productId: productId || '',
       productName: productName || 'Product',
       userId,

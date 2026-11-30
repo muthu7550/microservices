@@ -42,10 +42,10 @@ app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(morgan('combined'));
 
-// Rate Limiting (100 requests per 15 minutes)
+// Rate Limiting (2000 requests per 15 minutes to support real-time chat polling)
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 200,
+  max: 2000,
   message: {
     success: false,
     message: 'Too many requests from this IP, please try again after 15 minutes.'

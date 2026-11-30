@@ -61,13 +61,10 @@ function generateAIResponse(topic, userText = '', productName = 'product') {
 exports.createTicket = async (req, res) => {
   try {
     const { orderId, productId, productName, topic, description } = req.body;
-    const userId = req.user?.id || req.user?._id || req.headers['x-user-id'];
+    const userId = req.user?.id || req.user?._id || req.headers['x-user-id'] || 'user_guest';
     const userName = req.user?.name || req.body.userName || 'Customer';
     const userEmail = req.user?.email || req.body.userEmail || '';
-
-    if (!orderId) {
-      return res.status(400).json({ success: false, message: 'orderId is required' });
-    }
+    const resolvedOrderId = orderId || `ORD-${Date.now().toString().slice(-6)}`;
 
     const initialAIMsg = generateAIResponse(topic, description, productName);
 
