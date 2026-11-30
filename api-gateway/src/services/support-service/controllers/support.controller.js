@@ -387,33 +387,58 @@ exports.escalateToAgent = async (req, res) => {
   }
 };
 
-async function creditUser(req, userId, amount, voucherCode, reason) {
+async function creditUser(req, userId, userEmail, amount, voucherCode, reason) {
   try {
     const User = require('../../user-service/models/User');
+    const mongoose = require('mongoose');
     let updatedBal = 0;
     let vouchersList = [];
+
+    let user = null;
     if (isDbConnected()) {
-      const user = await User.findById(userId);
-      if (user) {
-        user.walletBalance = (user.walletBalance || 0) + amount;
-        if (voucherCode) {
-          user.vouchers = user.vouchers || [];
-          user.vouchers.push({
-            code: voucherCode,
-            discount: amount,
-            title: reason,
-            description: reason
+      try {
+        if (userId && mongoose.Types.ObjectId.isValid(userId)) {
+          user = await User.findById(userId);
+        }
+        if (!user && (userId || userEmail)) {
+          user = await User.findOne({
+            $or: [
+              ...(userId ? [{ _id: userId }, { email: userId }] : []),
+              ...(userEmail ? [{ email: userEmail }] : [])
+            ]
           });
         }
-        await user.save();
-        updatedBal = user.walletBalance;
-        vouchersList = user.vouchers;
+      } catch (e) {
+        console.warn('[Support] db find user error:', e.message);
       }
-    } else {
-      const user = await User.mockStore.findById(userId);
-      if (user) {
-        const newBal = (user.walletBalance || 0) + amount;
-        const newVouchers = [...(user.vouchers || [])];
+    }
+
+    if (user && user.save) {
+      user.walletBalance = (user.walletBalance || 0) + amount;
+      if (voucherCode) {
+        user.vouchers = user.vouchers || [];
+        user.vouchers.push({
+          code: voucherCode,
+          discount: amount,
+          title: reason,
+          description: reason
+        });
+      }
+      user.walletTransactions = user.walletTransactions || [];
+      user.walletTransactions.unshift({
+        type: 'credit',
+        amount: amount,
+        reason: reason || 'Support Resolution Credit',
+        date: new Date()
+      });
+      await user.save();
+      updatedBal = user.walletBalance;
+      vouchersList = user.vouchers;
+    } else if (User.mockStore) {
+      const mockUser = await User.mockStore.findById(userId) || (userEmail ? await User.mockStore.findByEmail(userEmail) : null);
+      if (mockUser) {
+        const newBal = (mockUser.walletBalance || 0) + amount;
+        const newVouchers = [...(mockUser.vouchers || [])];
         if (voucherCode) {
           newVouchers.push({
             code: voucherCode,
@@ -421,7 +446,18 @@ async function creditUser(req, userId, amount, voucherCode, reason) {
             title: reason
           });
         }
-        await User.mockStore.update(userId, { walletBalance: newBal, vouchers: newVouchers });
+        const txs = [...(mockUser.walletTransactions || [])];
+        txs.unshift({
+          type: 'credit',
+          amount: amount,
+          reason: reason || 'Support Resolution Credit',
+          date: new Date()
+        });
+        await User.mockStore.update(mockUser.id || mockUser._id || userId, {
+          walletBalance: newBal,
+          vouchers: newVouchers,
+          walletTransactions: txs
+        });
         updatedBal = newBal;
         vouchersList = newVouchers;
       }
@@ -431,8 +467,8 @@ async function creditUser(req, userId, amount, voucherCode, reason) {
     try {
       const io = req.app?.get('io');
       if (io) {
-        io.emit('wallet_updated', { userId, walletBalance: updatedBal, vouchers: vouchersList });
-        io.emit('user_updated', { userId, walletBalance: updatedBal });
+        io.emit('wallet_updated', { userId, userEmail, walletBalance: updatedBal, vouchers: vouchersList });
+        io.emit('user_updated', { userId, userEmail, walletBalance: updatedBal });
       }
     } catch (e) {
       console.warn('[Support] socket emit warning:', e.message);
@@ -497,7 +533,7 @@ exports.takeAgentAction = async (req, res) => {
     if (action === 'REFUND_APPROVED') {
       walletCredit = 500;
       voucherCode = `REFUND-${ticket.orderId}`;
-      await creditUser(req, ticket.userId, walletCredit, voucherCode, `Full Refund for Order #${ticket.orderId}`);
+      await creditUser(req, ticket.userId, ticket.userEmail, walletCredit, voucherCode, `Full Refund for Order #${ticket.orderId}`);
       actionText = `🎉 Support Agent ${agentName} approved a FULL REFUND of ₹${walletCredit}. The amount has been credited directly to your ShopZone Wallet, and Voucher code [${voucherCode}] is active on your account!`;
     } else if (action === 'REPLACEMENT_DISPATCHED') {
       const trackingRef = `EXCH-${Date.now().toString().slice(-6)}`;
@@ -521,7 +557,7 @@ exports.takeAgentAction = async (req, res) => {
     } else if (action === 'GOODWILL_CREDIT') {
       walletCredit = 200;
       voucherCode = 'SUPPORT200';
-      await creditUser(req, ticket.userId, walletCredit, voucherCode, 'Customer Goodwill Credit');
+      await creditUser(req, ticket.userId, ticket.userEmail, walletCredit, voucherCode, 'Customer Goodwill Credit');
       actionText = `🏷️ Support Agent ${agentName} credited ₹${walletCredit} to your ShopZone Wallet! Voucher [${voucherCode}] has been added to your profile for your next checkout.`;
     } else {
       actionText = `✅ Support Agent ${agentName} marked this complaint as RESOLVED. Note: ${note || 'Issue addressed with customer.'}`;

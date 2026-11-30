@@ -14,6 +14,35 @@ const generateToken = (user) => {
 
 const isDbConnected = () => mongoose.connection.readyState === 1;
 
+// Resilient user finder across MongoDB (ObjectId & string) and mockStore
+async function findUserSafely(userId, userEmail) {
+  if (!userId && !userEmail) return null;
+  let user = null;
+  if (isDbConnected()) {
+    try {
+      if (userId && mongoose.Types.ObjectId.isValid(userId)) {
+        user = await User.findById(userId);
+      }
+      if (!user && userEmail) {
+        user = await User.findOne({ email: userEmail.toLowerCase().trim() });
+      }
+      if (!user && userId) {
+        user = await User.findOne({ $or: [{ _id: userId }, { email: String(userId).toLowerCase() }] });
+      }
+    } catch (e) {
+      console.warn('[findUserSafely] DB notice:', e.message);
+    }
+  }
+  if (!user && userId) {
+    user = await User.mockStore.findById(userId);
+  }
+  if (!user && userEmail) {
+    user = await User.mockStore.findOneByEmail(userEmail);
+  }
+  return user;
+}
+exports.findUserSafely = findUserSafely;
+
 exports.register = async (req, res) => {
   try {
     const { name, email, password, role, address, phone, gstn, profileImage } = req.body;
@@ -273,20 +302,13 @@ exports.resetPassword = async (req, res) => {
 
 exports.getProfile = async (req, res) => {
   try {
-    const userId = req.user.id || req.user._id;
-    if (isDbConnected()) {
-      const user = await User.findById(userId);
-      if (!user) {
-        return res.status(404).json({ success: false, message: 'User not found' });
-      }
-      return res.status(200).json({ success: true, data: user });
-    } else {
-      const user = await User.mockStore.findById(userId);
-      if (!user) {
-        return res.status(404).json({ success: false, message: 'User not found' });
-      }
-      return res.status(200).json({ success: true, data: user });
+    const userId = req.user?.id || req.user?._id;
+    const userEmail = req.user?.email;
+    const user = await findUserSafely(userId, userEmail);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found' });
     }
+    return res.status(200).json({ success: true, data: user });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
@@ -497,14 +519,10 @@ exports.health = (req, res) => {
 exports.getWallet = async (req, res) => {
   try {
     const userId = req.user?.id || req.user?._id || req.headers['x-user-id'];
-    if (!userId) return res.status(401).json({ success: false, message: 'Authentication required' });
+    const userEmail = req.user?.email || req.headers['x-user-email'];
+    if (!userId && !userEmail) return res.status(401).json({ success: false, message: 'Authentication required' });
 
-    let user;
-    if (isDbConnected()) {
-      user = await User.findById(userId);
-    } else {
-      user = await User.mockStore.findById(userId);
-    }
+    const user = await findUserSafely(userId, userEmail);
 
     const defaultVouchers = [
       {
@@ -523,12 +541,14 @@ exports.getWallet = async (req, res) => {
 
     const walletBalance = user?.walletBalance || 0;
     const userVouchers = (user?.vouchers && user.vouchers.length > 0) ? user.vouchers : defaultVouchers;
+    const walletTransactions = user?.walletTransactions || [];
 
     return res.status(200).json({
       success: true,
       data: {
         walletBalance,
-        vouchers: userVouchers
+        vouchers: userVouchers,
+        walletTransactions
       }
     });
   } catch (err) {
@@ -679,6 +699,7 @@ exports.applyVoucher = async (req, res) => {
 exports.depositWallet = async (req, res) => {
   try {
     const userId = req.user?.id || req.user?._id || req.headers['x-user-id'];
+    const userEmail = req.user?.email || req.headers['x-user-email'];
     const { amount, method, transactionRef } = req.body;
     const depAmount = Number(amount) || 0;
     if (depAmount <= 0) {
@@ -694,34 +715,32 @@ exports.depositWallet = async (req, res) => {
       createdAt: new Date()
     };
 
-    let user;
-    if (isDbConnected()) {
-      user = await User.findById(userId);
-      if (!user) return res.status(404).json({ success: false, message: 'User not found' });
-      user.walletBalance = (user.walletBalance || 0) + depAmount;
+    let user = await findUserSafely(userId, userEmail);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+
+    let finalBal = (user.walletBalance || 0) + depAmount;
+    if (user.save && typeof user.save === 'function') {
+      user.walletBalance = finalBal;
       user.walletTransactions = user.walletTransactions || [];
       user.walletTransactions.unshift(txItem);
-      await user.save();
+      await user.save({ validateBeforeSave: false });
     } else {
-      user = await User.mockStore.findById(userId);
-      if (!user) return res.status(404).json({ success: false, message: 'User not found' });
-      const newBal = (user.walletBalance || 0) + depAmount;
       const txs = [txItem, ...(user.walletTransactions || [])];
-      user = await User.mockStore.update(userId, { walletBalance: newBal, walletTransactions: txs });
+      user = await User.mockStore.update(user._id || userId, { walletBalance: finalBal, walletTransactions: txs });
     }
 
     try {
       const io = req.app?.get('io');
       if (io) {
-        io.emit('wallet_updated', { userId, walletBalance: user.walletBalance, transaction: txItem });
-        io.emit('user_updated', { userId, walletBalance: user.walletBalance });
+        io.emit('wallet_updated', { userId: user._id || userId, walletBalance: finalBal, transaction: txItem });
+        io.emit('user_updated', { userId: user._id || userId, walletBalance: finalBal });
       }
     } catch (e) {}
 
     return res.status(200).json({
       success: true,
       message: `₹${depAmount} successfully deposited to your ShopZone Wallet!`,
-      walletBalance: user.walletBalance,
+      walletBalance: finalBal,
       transaction: txItem
     });
   } catch (err) {
@@ -732,18 +751,14 @@ exports.depositWallet = async (req, res) => {
 exports.withdrawWallet = async (req, res) => {
   try {
     const userId = req.user?.id || req.user?._id || req.headers['x-user-id'];
+    const userEmail = req.user?.email || req.headers['x-user-email'];
     const { amount, payoutMethod = 'upi', upiId = '', accountNo = '', ifsc = '' } = req.body;
     const withAmount = Number(amount) || 0;
     if (withAmount <= 0) {
       return res.status(400).json({ success: false, message: 'Invalid withdrawal amount' });
     }
 
-    let user;
-    if (isDbConnected()) {
-      user = await User.findById(userId);
-    } else {
-      user = await User.mockStore.findById(userId);
-    }
+    let user = await findUserSafely(userId, userEmail);
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
 
     if ((user.walletBalance || 0) < withAmount) {
@@ -760,29 +775,29 @@ exports.withdrawWallet = async (req, res) => {
       createdAt: new Date()
     };
 
-    const newBal = (user.walletBalance || 0) - withAmount;
-    if (isDbConnected()) {
-      user.walletBalance = newBal;
+    let finalBal = (user.walletBalance || 0) - withAmount;
+    if (user.save && typeof user.save === 'function') {
+      user.walletBalance = finalBal;
       user.walletTransactions = user.walletTransactions || [];
       user.walletTransactions.unshift(txItem);
-      await user.save();
+      await user.save({ validateBeforeSave: false });
     } else {
       const txs = [txItem, ...(user.walletTransactions || [])];
-      user = await User.mockStore.update(userId, { walletBalance: newBal, walletTransactions: txs });
+      user = await User.mockStore.update(user._id || userId, { walletBalance: finalBal, walletTransactions: txs });
     }
 
     try {
       const io = req.app?.get('io');
       if (io) {
-        io.emit('wallet_updated', { userId, walletBalance: user.walletBalance, transaction: txItem });
-        io.emit('user_updated', { userId, walletBalance: user.walletBalance });
+        io.emit('wallet_updated', { userId: user._id || userId, walletBalance: finalBal, transaction: txItem });
+        io.emit('user_updated', { userId: user._id || userId, walletBalance: finalBal });
       }
     } catch (e) {}
 
     return res.status(200).json({
       success: true,
       message: `₹${withAmount} payout to ${dest} processed successfully!`,
-      walletBalance: user.walletBalance,
+      walletBalance: finalBal,
       transaction: txItem
     });
   } catch (err) {
@@ -793,15 +808,11 @@ exports.withdrawWallet = async (req, res) => {
 exports.spinAndWin = async (req, res) => {
   try {
     const userId = req.user?.id || req.user?._id || req.headers['x-user-id'];
+    const userEmail = req.user?.email || req.headers['x-user-email'];
     const { prizeType = 'CASH', amount = 25, voucherCode = '', title = '' } = req.body;
     const today = new Date().toISOString().slice(0, 10);
 
-    let user;
-    if (isDbConnected()) {
-      user = await User.findById(userId);
-    } else {
-      user = await User.mockStore.findById(userId);
-    }
+    let user = await findUserSafely(userId, userEmail);
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
 
     let currentSpinCount = 0;
@@ -847,7 +858,7 @@ exports.spinAndWin = async (req, res) => {
       });
     }
 
-    if (isDbConnected()) {
+    if (user.save && typeof user.save === 'function') {
       user.walletBalance = newBal;
       user.dailySpins = updatedDailySpins;
       user.vouchers = newVouchers;
@@ -855,10 +866,10 @@ exports.spinAndWin = async (req, res) => {
         user.walletTransactions = user.walletTransactions || [];
         user.walletTransactions.unshift(txItem);
       }
-      await user.save();
+      await user.save({ validateBeforeSave: false });
     } else {
       const txs = txItem ? [txItem, ...(user.walletTransactions || [])] : (user.walletTransactions || []);
-      user = await User.mockStore.update(userId, {
+      user = await User.mockStore.update(user._id || userId, {
         walletBalance: newBal,
         dailySpins: updatedDailySpins,
         vouchers: newVouchers,
@@ -869,8 +880,8 @@ exports.spinAndWin = async (req, res) => {
     try {
       const io = req.app?.get('io');
       if (io) {
-        io.emit('wallet_updated', { userId, walletBalance: user.walletBalance, vouchers: user.vouchers });
-        io.emit('user_updated', { userId, walletBalance: user.walletBalance });
+        io.emit('wallet_updated', { userId: user._id || userId, walletBalance: newBal, vouchers: newVouchers });
+        io.emit('user_updated', { userId: user._id || userId, walletBalance: newBal });
       }
     } catch (e) {}
 
@@ -879,9 +890,9 @@ exports.spinAndWin = async (req, res) => {
       message: prizeType === 'CASH'
         ? `🎉 Woohoo! ₹${addedBal} has been added directly to your ShopZone Wallet!`
         : `🎉 You won Voucher [${voucherCode}]! Added to your account vouchers.`,
-      walletBalance: user.walletBalance,
+      walletBalance: newBal,
       remainingSpins,
-      vouchers: user.vouchers
+      vouchers: newVouchers
     });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
