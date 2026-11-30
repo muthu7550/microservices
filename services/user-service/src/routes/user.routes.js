@@ -13,6 +13,10 @@ router.post('/reset-password', userController.resetPassword);
 // Protected routes (Customer & Admin)
 router.get('/profile', authMiddleware, userController.getProfile);
 router.put('/profile', authMiddleware, userController.updateProfile);
+router.get('/wallet/balance', authMiddleware, userController.getWallet);
+router.post('/wallet/credit', authMiddleware, userController.creditWallet);
+router.post('/wallet/debit', authMiddleware, userController.debitWallet);
+router.post('/voucher/apply', authMiddleware, userController.applyVoucher);
 
 // Admin-only routes
 router.get('/', authMiddleware, requireRole('admin'), userController.getAllUsers);

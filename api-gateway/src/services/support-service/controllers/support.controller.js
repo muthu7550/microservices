@@ -69,6 +69,20 @@ function generateAIResponse(topic, userText = '', productName = 'product') {
     };
   }
 
+  if (text.includes('refund') || text.includes('money back') || text.includes('wallet')) {
+    return {
+      reply: `I have noted your refund request for ${productName}. Our live agent can immediately approve a full refund credited directly to your ShopZone Wallet or provide an instant refund voucher. I am routing your request to a live agent right now to approve this for you!`,
+      shouldEscalate: true
+    };
+  }
+
+  if (text.includes('voucher') || text.includes('coupon') || text.includes('compensation') || text.includes('credit')) {
+    return {
+      reply: `You can use Goodwill Voucher code [SUPPORT200] for flat ₹200 off on checkout! If you would like an agent to credit your wallet directly with a full order compensation, click 'Connect with Live Agent' below.`,
+      shouldEscalate: false
+    };
+  }
+
   if (topic === 'defective') {
     return {
       reply: `I am very sorry to hear that your ${productName} is defective. To assist you quickly:\n1. Please check if all packaging protective films and safety locks are removed.\n2. Try power-cycling or testing on an alternate socket/cable.\n3. If still unresponsive, our support agent can immediately approve a free replacement or instant refund! Would you like to connect with a support agent?`,
@@ -373,6 +387,44 @@ exports.escalateToAgent = async (req, res) => {
   }
 };
 
+async function creditUser(userId, amount, voucherCode, reason) {
+  try {
+    const User = require('../../user-service/models/User');
+    if (isDbConnected()) {
+      const user = await User.findById(userId);
+      if (user) {
+        user.walletBalance = (user.walletBalance || 0) + amount;
+        if (voucherCode) {
+          user.vouchers = user.vouchers || [];
+          user.vouchers.push({
+            code: voucherCode,
+            discount: amount,
+            title: reason,
+            description: reason
+          });
+        }
+        await user.save();
+      }
+    } else {
+      const user = await User.mockStore.findById(userId);
+      if (user) {
+        const newBal = (user.walletBalance || 0) + amount;
+        const newVouchers = [...(user.vouchers || [])];
+        if (voucherCode) {
+          newVouchers.push({
+            code: voucherCode,
+            discount: amount,
+            title: reason
+          });
+        }
+        await User.mockStore.update(userId, { walletBalance: newBal, vouchers: newVouchers });
+      }
+    }
+  } catch (err) {
+    console.warn('[Support] creditUser warning:', err.message);
+  }
+}
+
 exports.takeAgentAction = async (req, res) => {
   try {
     const { id } = req.params;
@@ -385,12 +437,21 @@ exports.takeAgentAction = async (req, res) => {
     }
 
     let actionText = '';
+    let walletCredit = 0;
+    let voucherCode = '';
+
     if (action === 'REFUND_APPROVED') {
-      actionText = `🎉 Support Agent ${agentName} approved a FULL REFUND for this order. It will reflect in your account within 2-3 business days.`;
+      walletCredit = 500;
+      voucherCode = `REFUND-${ticket.orderId}`;
+      await creditUser(ticket.userId, walletCredit, voucherCode, `Full Refund for Order #${ticket.orderId}`);
+      actionText = `🎉 Support Agent ${agentName} approved a FULL REFUND of ₹${walletCredit}. The amount has been credited directly to your ShopZone Wallet, and Voucher code [${voucherCode}] is active on your account!`;
     } else if (action === 'REPLACEMENT_DISPATCHED') {
       actionText = `📦 Support Agent ${agentName} has dispatched a FREE REPLACEMENT for this product. Tracking details will be sent to your email.`;
     } else if (action === 'GOODWILL_CREDIT') {
-      actionText = `🏷️ Support Agent ${agentName} issued a ₹200 store credit voucher code [SUPPORT200] to your account.`;
+      walletCredit = 200;
+      voucherCode = 'SUPPORT200';
+      await creditUser(ticket.userId, walletCredit, voucherCode, 'Customer Goodwill Credit');
+      actionText = `🏷️ Support Agent ${agentName} credited ₹${walletCredit} to your ShopZone Wallet! Voucher [${voucherCode}] has been added to your profile for your next checkout.`;
     } else {
       actionText = `✅ Support Agent ${agentName} marked this complaint as RESOLVED. Note: ${note || 'Issue addressed with customer.'}`;
     }
@@ -406,6 +467,8 @@ exports.takeAgentAction = async (req, res) => {
       action: action || 'RESOLVED',
       note: note || actionText,
       resolvedBy: agentName,
+      walletCredited: walletCredit,
+      voucherCode: voucherCode,
       resolvedAt: new Date()
     };
 

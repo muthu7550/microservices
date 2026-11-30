@@ -416,3 +416,185 @@ exports.health = (req, res) => {
     timestamp: new Date().toISOString()
   });
 };
+
+exports.getWallet = async (req, res) => {
+  try {
+    const userId = req.user?.id || req.user?._id || req.headers['x-user-id'];
+    if (!userId) return res.status(401).json({ success: false, message: 'Authentication required' });
+
+    let user;
+    if (isDbConnected()) {
+      user = await User.findById(userId);
+    } else {
+      user = await User.mockStore.findById(userId);
+    }
+
+    const defaultVouchers = [
+      {
+        code: 'SUPPORT200',
+        discount: 200,
+        title: 'Customer Goodwill Credit',
+        description: 'Flat ₹200 off on any order.'
+      },
+      {
+        code: 'WELCOME100',
+        discount: 100,
+        title: 'Welcome Shopping Bonus',
+        description: 'Flat ₹100 off on cart checkout.'
+      }
+    ];
+
+    const walletBalance = user?.walletBalance || 0;
+    const userVouchers = (user?.vouchers && user.vouchers.length > 0) ? user.vouchers : defaultVouchers;
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        walletBalance,
+        vouchers: userVouchers
+      }
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+exports.creditWallet = async (req, res) => {
+  try {
+    const userId = req.user?.id || req.user?._id || req.headers['x-user-id'];
+    const { amount, reason, voucherCode } = req.body;
+    const creditAmount = Number(amount) || 0;
+
+    if (creditAmount <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid credit amount' });
+    }
+
+    let updatedBalance = 0;
+    if (isDbConnected()) {
+      const user = await User.findById(userId);
+      if (user) {
+        user.walletBalance = (user.walletBalance || 0) + creditAmount;
+        if (voucherCode) {
+          user.vouchers = user.vouchers || [];
+          user.vouchers.push({
+            code: voucherCode,
+            discount: creditAmount,
+            title: reason || 'Refund / Credit Voucher',
+            description: reason || 'Credited to account'
+          });
+        }
+        await user.save();
+        updatedBalance = user.walletBalance;
+      }
+    } else {
+      const user = await User.mockStore.findById(userId);
+      const newBal = ((user?.walletBalance) || 0) + creditAmount;
+      const newVouchers = [...(user?.vouchers || [])];
+      if (voucherCode) {
+        newVouchers.push({
+          code: voucherCode,
+          discount: creditAmount,
+          title: reason || 'Refund / Credit Voucher'
+        });
+      }
+      await User.mockStore.update(userId, { walletBalance: newBal, vouchers: newVouchers });
+      updatedBalance = newBal;
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `Credited ₹${creditAmount} to user wallet successfully`,
+      data: { walletBalance: updatedBalance }
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+exports.debitWallet = async (req, res) => {
+  try {
+    const userId = req.user?.id || req.user?._id || req.headers['x-user-id'];
+    const { amount, orderId } = req.body;
+    const debitAmount = Number(amount) || 0;
+
+    if (debitAmount <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid debit amount' });
+    }
+
+    let currentBalance = 0;
+    if (isDbConnected()) {
+      const user = await User.findById(userId);
+      if (!user || (user.walletBalance || 0) < debitAmount) {
+        return res.status(400).json({ success: false, message: 'Insufficient wallet balance' });
+      }
+      user.walletBalance -= debitAmount;
+      await user.save();
+      currentBalance = user.walletBalance;
+    } else {
+      const user = await User.mockStore.findById(userId);
+      if (!user || (user.walletBalance || 0) < debitAmount) {
+        return res.status(400).json({ success: false, message: 'Insufficient wallet balance' });
+      }
+      currentBalance = (user.walletBalance || 0) - debitAmount;
+      await User.mockStore.update(userId, { walletBalance: currentBalance });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `Debited ₹${debitAmount} for order #${orderId}`,
+      data: { walletBalance: currentBalance }
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+exports.applyVoucher = async (req, res) => {
+  try {
+    const { code, cartTotal = 0 } = req.body;
+    const cleanCode = (code || '').trim().toUpperCase();
+
+    if (!cleanCode) {
+      return res.status(400).json({ success: false, message: 'Voucher code is required' });
+    }
+
+    let discount = 0;
+    let title = '';
+
+    if (cleanCode === 'SUPPORT200') {
+      discount = 200;
+      title = 'Customer Goodwill Credit (₹200 Off)';
+    } else if (cleanCode === 'WELCOME100') {
+      discount = 100;
+      title = 'Welcome Bonus (₹100 Off)';
+    } else if (cleanCode.startsWith('REFUND-')) {
+      discount = Math.min(Math.max(Number(cartTotal) * 0.5, 300), 1000);
+      title = `Delivered Product Refund Credit (₹${discount.toFixed(0)} Off)`;
+    } else {
+      const userId = req.user?.id || req.user?._id || req.headers['x-user-id'];
+      let user;
+      if (userId) {
+        user = isDbConnected() ? await User.findById(userId) : await User.mockStore.findById(userId);
+      }
+      const matched = user?.vouchers?.find(v => v.code.toUpperCase() === cleanCode && !v.isUsed);
+      if (matched) {
+        discount = matched.discount;
+        title = matched.title || `Voucher ${cleanCode}`;
+      } else {
+        return res.status(400).json({ success: false, message: 'Invalid or expired voucher code' });
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `Voucher "${cleanCode}" applied successfully!`,
+      data: {
+        code: cleanCode,
+        discount: Number(discount),
+        title
+      }
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};

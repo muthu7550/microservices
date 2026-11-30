@@ -54,6 +54,20 @@ const userSchema = new mongoose.Schema(
       type: String,
       default: ''
     },
+    walletBalance: {
+      type: Number,
+      default: 0
+    },
+    vouchers: [
+      {
+        code: { type: String, required: true },
+        discount: { type: Number, required: true },
+        title: { type: String, default: 'Voucher' },
+        description: { type: String, default: '' },
+        isUsed: { type: Boolean, default: false },
+        createdAt: { type: Date, default: Date.now }
+      }
+    ],
     resetPasswordToken: {
       type: String
     },
@@ -138,6 +152,8 @@ User.mockStore = {
       profileImage: data.profileImage || '',
       address: data.address || { street: '', city: '', state: '', postalCode: '', country: '' },
       phone: data.phone || '',
+      walletBalance: data.walletBalance || 0,
+      vouchers: data.vouchers || [],
       resetPasswordToken: undefined,
       resetPasswordExpires: undefined,
       createdAt: new Date(),
