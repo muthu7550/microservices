@@ -28,6 +28,11 @@ const authMiddleware = (req, res, next) => {
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET || 'supersecret_ecommerce_jwt_secret_key_2026_secure');
     req.user = decoded;
+    if (decoded.id || decoded._id) {
+      req.headers['x-user-id'] = decoded.id || decoded._id;
+      req.headers['x-user-role'] = decoded.role || 'customer';
+      req.headers['x-user-email'] = decoded.email || '';
+    }
     next();
   } catch (error) {
     return res.status(401).json({ success: false, message: 'Token invalid or expired', reason: error.message });

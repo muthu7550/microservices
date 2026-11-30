@@ -82,7 +82,7 @@ exports.getProductById = async (req, res) => {
 exports.createProduct = async (req, res) => {
   try {
     const { name, description, price, category, stock, imageUrl, sku, images } = req.body;
-    const sellerId = req.headers['x-user-id'] || req.body.sellerId || '';
+    const sellerId = req.user?.id || req.user?._id || req.headers['x-user-id'] || req.body.sellerId || '';
 
     if (!name || !description || price === undefined || !category) {
       return res.status(400).json({
@@ -128,8 +128,8 @@ exports.createProduct = async (req, res) => {
 exports.updateProduct = async (req, res) => {
   try {
     const { id } = req.params;
-    const userRole = req.headers['x-user-role'] || '';
-    const userId = req.headers['x-user-id'] || '';
+    const userRole = req.user?.role || req.headers['x-user-role'] || '';
+    const userId = req.user?.id || req.user?._id || req.headers['x-user-id'] || '';
 
     if (isDbConnected()) {
       const product = await Product.findById(id);
@@ -162,8 +162,8 @@ exports.updateProduct = async (req, res) => {
 exports.deleteProduct = async (req, res) => {
   try {
     const { id } = req.params;
-    const userRole = req.headers['x-user-role'] || '';
-    const userId = req.headers['x-user-id'] || '';
+    const userRole = req.user?.role || req.headers['x-user-role'] || '';
+    const userId = req.user?.id || req.user?._id || req.headers['x-user-id'] || '';
 
     if (isDbConnected()) {
       const product = await Product.findById(id);
@@ -195,7 +195,7 @@ exports.deleteProduct = async (req, res) => {
 
 exports.getSellerProducts = async (req, res) => {
   try {
-    const sellerId = req.headers['x-user-id'] || '';
+    const sellerId = req.user?.id || req.user?._id || req.headers['x-user-id'] || '';
 
     if (!sellerId) {
       return res.status(400).json({ success: false, message: 'Seller ID is required' });
