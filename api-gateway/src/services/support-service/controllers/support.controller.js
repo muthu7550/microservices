@@ -532,9 +532,9 @@ exports.takeAgentAction = async (req, res) => {
 
     if (action === 'REFUND_APPROVED') {
       walletCredit = 500;
-      voucherCode = `REFUND-${ticket.orderId}`;
-      await creditUser(req, ticket.userId, ticket.userEmail, walletCredit, voucherCode, `Full Refund for Order #${ticket.orderId}`);
-      actionText = `🎉 Support Agent ${agentName} approved a FULL REFUND of ₹${walletCredit}. The amount has been credited directly to your ShopZone Wallet, and Voucher code [${voucherCode}] is active on your account!`;
+      voucherCode = '';
+      await creditUser(req, ticket.userId, ticket.userEmail, walletCredit, '', `Full Refund for Order #${ticket.orderId}`);
+      actionText = `🎉 Support Agent ${agentName} approved a FULL REFUND of ₹${walletCredit}. The amount has been credited directly to your ShopZone Wallet! You can withdraw or spend it immediately.`;
     } else if (action === 'REPLACEMENT_DISPATCHED') {
       const trackingRef = `EXCH-${Date.now().toString().slice(-6)}`;
       try {
@@ -555,10 +555,10 @@ exports.takeAgentAction = async (req, res) => {
       }
       actionText = `📦 Support Agent ${agentName} has dispatched a FREE REPLACEMENT for this product. Replacement Tracking ID: [${trackingRef}]. Status updated in your Order History!`;
     } else if (action === 'GOODWILL_CREDIT') {
-      walletCredit = 200;
+      walletCredit = 0;
       voucherCode = 'SUPPORT200';
-      await creditUser(req, ticket.userId, ticket.userEmail, walletCredit, voucherCode, 'Customer Goodwill Credit');
-      actionText = `🏷️ Support Agent ${agentName} credited ₹${walletCredit} to your ShopZone Wallet! Voucher [${voucherCode}] has been added to your profile for your next checkout.`;
+      await creditUser(req, ticket.userId, ticket.userEmail, 0, voucherCode, 'Customer Goodwill Voucher (₹200 Off on Next Order)');
+      actionText = `🏷️ Support Agent ${agentName} issued a discount voucher [${voucherCode}] (₹200 Off)! It is now available in your Offers & Vouchers for your next order.`;
     } else {
       actionText = `✅ Support Agent ${agentName} marked this complaint as RESOLVED. Note: ${note || 'Issue addressed with customer.'}`;
     }
