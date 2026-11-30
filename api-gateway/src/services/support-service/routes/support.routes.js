@@ -9,6 +9,7 @@ router.get('/tickets/my', authMiddleware, supportController.getMyTickets);
 router.get('/tickets/:id', authMiddleware, supportController.getTicketById);
 router.post('/tickets/:id/message', authMiddleware, supportController.addMessage);
 router.put('/tickets/:id/escalate', authMiddleware, supportController.escalateToAgent);
+router.put('/tickets/:id/close', authMiddleware, supportController.closeTicket);
 
 // Agent & Admin routes
 router.get('/tickets', authMiddleware, requireRole('agent', 'admin'), supportController.getAllTickets);

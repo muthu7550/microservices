@@ -68,6 +68,20 @@ const userSchema = new mongoose.Schema(
         createdAt: { type: Date, default: Date.now }
       }
     ],
+    walletTransactions: [
+      {
+        type: { type: String, default: 'DEPOSIT' },
+        amount: { type: Number, required: true },
+        method: { type: String, default: 'free_gateway' },
+        description: { type: String, default: '' },
+        referenceId: { type: String, default: '' },
+        createdAt: { type: Date, default: Date.now }
+      }
+    ],
+    dailySpins: {
+      date: { type: String, default: '' },
+      count: { type: Number, default: 0 }
+    },
     resetPasswordToken: {
       type: String
     },
@@ -154,6 +168,8 @@ User.mockStore = {
       phone: data.phone || '',
       walletBalance: data.walletBalance || 0,
       vouchers: data.vouchers || [],
+      walletTransactions: data.walletTransactions || [],
+      dailySpins: data.dailySpins || { date: '', count: 0 },
       resetPasswordToken: undefined,
       resetPasswordExpires: undefined,
       createdAt: new Date(),

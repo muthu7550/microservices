@@ -46,6 +46,12 @@ exports.register = async (req, res) => {
       const userResponse = user.toObject();
       delete userResponse.password;
 
+      // Broadcast new user registration for admin auto-update
+      try {
+        const io = req.app?.get('io');
+        if (io) io.emit('user_registered', { user: userResponse });
+      } catch (e) {}
+
       const token = generateToken(user);
       return res.status(201).json({
         success: true,
@@ -59,6 +65,13 @@ exports.register = async (req, res) => {
         return res.status(400).json({ success: false, message: 'User already exists with this email' });
       }
       const user = await User.mockStore.create({ name, email, password, role, address, phone, gstn, profileImage });
+
+      // Broadcast new user registration for admin auto-update
+      try {
+        const io = req.app?.get('io');
+        if (io) io.emit('user_registered', { user });
+      } catch (e) {}
+
       const token = generateToken(user);
       return res.status(201).json({
         success: true,
@@ -657,6 +670,218 @@ exports.applyVoucher = async (req, res) => {
         discount: Number(discount),
         title
       }
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+exports.depositWallet = async (req, res) => {
+  try {
+    const userId = req.user?.id || req.user?._id || req.headers['x-user-id'];
+    const { amount, method, transactionRef } = req.body;
+    const depAmount = Number(amount) || 0;
+    if (depAmount <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid deposit amount' });
+    }
+
+    const txItem = {
+      type: 'DEPOSIT',
+      amount: depAmount,
+      method: method || 'Instant Free UPI / QR Simulation',
+      description: `Wallet Deposit via ${method || 'Instant UPI Simulator'}`,
+      referenceId: transactionRef || `DEP-${Date.now().toString().slice(-6)}`,
+      createdAt: new Date()
+    };
+
+    let user;
+    if (isDbConnected()) {
+      user = await User.findById(userId);
+      if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+      user.walletBalance = (user.walletBalance || 0) + depAmount;
+      user.walletTransactions = user.walletTransactions || [];
+      user.walletTransactions.unshift(txItem);
+      await user.save();
+    } else {
+      user = await User.mockStore.findById(userId);
+      if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+      const newBal = (user.walletBalance || 0) + depAmount;
+      const txs = [txItem, ...(user.walletTransactions || [])];
+      user = await User.mockStore.update(userId, { walletBalance: newBal, walletTransactions: txs });
+    }
+
+    try {
+      const io = req.app?.get('io');
+      if (io) {
+        io.emit('wallet_updated', { userId, walletBalance: user.walletBalance, transaction: txItem });
+        io.emit('user_updated', { userId, walletBalance: user.walletBalance });
+      }
+    } catch (e) {}
+
+    return res.status(200).json({
+      success: true,
+      message: `₹${depAmount} successfully deposited to your ShopZone Wallet!`,
+      walletBalance: user.walletBalance,
+      transaction: txItem
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+exports.withdrawWallet = async (req, res) => {
+  try {
+    const userId = req.user?.id || req.user?._id || req.headers['x-user-id'];
+    const { amount, payoutMethod = 'upi', upiId = '', accountNo = '', ifsc = '' } = req.body;
+    const withAmount = Number(amount) || 0;
+    if (withAmount <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid withdrawal amount' });
+    }
+
+    let user;
+    if (isDbConnected()) {
+      user = await User.findById(userId);
+    } else {
+      user = await User.mockStore.findById(userId);
+    }
+    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+
+    if ((user.walletBalance || 0) < withAmount) {
+      return res.status(400).json({ success: false, message: 'Insufficient wallet balance for withdrawal' });
+    }
+
+    const dest = payoutMethod === 'upi' ? `UPI: ${upiId || 'test@upi'}` : `Bank Acc: ${accountNo ? accountNo.slice(-4) : 'XXXX'} (${ifsc || 'IFSC'})`;
+    const txItem = {
+      type: 'WITHDRAWAL',
+      amount: withAmount,
+      method: payoutMethod === 'upi' ? 'Instant UPI Transfer' : 'IMPS / NEFT Bank Payout',
+      description: `Withdrawal payout to ${dest}`,
+      referenceId: `WTH-${Date.now().toString().slice(-6)}`,
+      createdAt: new Date()
+    };
+
+    const newBal = (user.walletBalance || 0) - withAmount;
+    if (isDbConnected()) {
+      user.walletBalance = newBal;
+      user.walletTransactions = user.walletTransactions || [];
+      user.walletTransactions.unshift(txItem);
+      await user.save();
+    } else {
+      const txs = [txItem, ...(user.walletTransactions || [])];
+      user = await User.mockStore.update(userId, { walletBalance: newBal, walletTransactions: txs });
+    }
+
+    try {
+      const io = req.app?.get('io');
+      if (io) {
+        io.emit('wallet_updated', { userId, walletBalance: user.walletBalance, transaction: txItem });
+        io.emit('user_updated', { userId, walletBalance: user.walletBalance });
+      }
+    } catch (e) {}
+
+    return res.status(200).json({
+      success: true,
+      message: `₹${withAmount} payout to ${dest} processed successfully!`,
+      walletBalance: user.walletBalance,
+      transaction: txItem
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+exports.spinAndWin = async (req, res) => {
+  try {
+    const userId = req.user?.id || req.user?._id || req.headers['x-user-id'];
+    const { prizeType = 'CASH', amount = 25, voucherCode = '', title = '' } = req.body;
+    const today = new Date().toISOString().slice(0, 10);
+
+    let user;
+    if (isDbConnected()) {
+      user = await User.findById(userId);
+    } else {
+      user = await User.mockStore.findById(userId);
+    }
+    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+
+    let currentSpinCount = 0;
+    if (user.dailySpins && user.dailySpins.date === today) {
+      currentSpinCount = Number(user.dailySpins.count) || 0;
+    }
+    if (currentSpinCount >= 2) {
+      return res.status(400).json({
+        success: false,
+        message: 'You have used all 2 daily spins for today! Please check back tomorrow.',
+        remainingSpins: 0
+      });
+    }
+
+    const newSpinCount = currentSpinCount + 1;
+    const remainingSpins = 2 - newSpinCount;
+    let addedBal = 0;
+    let txItem = null;
+
+    if (prizeType === 'CASH') {
+      addedBal = Number(amount) || 0;
+      txItem = {
+        type: 'SPIN_WIN',
+        amount: addedBal,
+        method: 'Daily Spin & Win Prize',
+        description: `Won ₹${addedBal} in Daily Spin & Win Game!`,
+        referenceId: `SPIN-${Date.now().toString().slice(-6)}`,
+        createdAt: new Date()
+      };
+    }
+
+    const updatedDailySpins = { date: today, count: newSpinCount };
+    const newBal = (user.walletBalance || 0) + addedBal;
+    const newVouchers = [...(user.vouchers || [])];
+    if (voucherCode) {
+      newVouchers.push({
+        code: voucherCode,
+        discount: Number(amount) || 50,
+        title: title || 'Spin & Win Reward Voucher',
+        description: `Won in Daily Spin & Win!`,
+        isUsed: false,
+        createdAt: new Date()
+      });
+    }
+
+    if (isDbConnected()) {
+      user.walletBalance = newBal;
+      user.dailySpins = updatedDailySpins;
+      user.vouchers = newVouchers;
+      if (txItem) {
+        user.walletTransactions = user.walletTransactions || [];
+        user.walletTransactions.unshift(txItem);
+      }
+      await user.save();
+    } else {
+      const txs = txItem ? [txItem, ...(user.walletTransactions || [])] : (user.walletTransactions || []);
+      user = await User.mockStore.update(userId, {
+        walletBalance: newBal,
+        dailySpins: updatedDailySpins,
+        vouchers: newVouchers,
+        walletTransactions: txs
+      });
+    }
+
+    try {
+      const io = req.app?.get('io');
+      if (io) {
+        io.emit('wallet_updated', { userId, walletBalance: user.walletBalance, vouchers: user.vouchers });
+        io.emit('user_updated', { userId, walletBalance: user.walletBalance });
+      }
+    } catch (e) {}
+
+    return res.status(200).json({
+      success: true,
+      message: prizeType === 'CASH'
+        ? `🎉 Woohoo! ₹${addedBal} has been added directly to your ShopZone Wallet!`
+        : `🎉 You won Voucher [${voucherCode}]! Added to your account vouchers.`,
+      walletBalance: user.walletBalance,
+      remainingSpins,
+      vouchers: user.vouchers
     });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });

@@ -16,6 +16,9 @@ router.put('/profile', authMiddleware, userController.updateProfile);
 router.get('/wallet/balance', authMiddleware, userController.getWallet);
 router.post('/wallet/credit', authMiddleware, userController.creditWallet);
 router.post('/wallet/debit', authMiddleware, userController.debitWallet);
+router.post('/wallet/deposit', authMiddleware, userController.depositWallet);
+router.post('/wallet/withdraw', authMiddleware, userController.withdrawWallet);
+router.post('/wallet/spin-win', authMiddleware, userController.spinAndWin);
 router.post('/voucher/apply', authMiddleware, userController.applyVoucher);
 
 // Admin-only routes

@@ -387,9 +387,11 @@ exports.escalateToAgent = async (req, res) => {
   }
 };
 
-async function creditUser(userId, amount, voucherCode, reason) {
+async function creditUser(req, userId, amount, voucherCode, reason) {
   try {
     const User = require('../../user-service/models/User');
+    let updatedBal = 0;
+    let vouchersList = [];
     if (isDbConnected()) {
       const user = await User.findById(userId);
       if (user) {
@@ -404,6 +406,8 @@ async function creditUser(userId, amount, voucherCode, reason) {
           });
         }
         await user.save();
+        updatedBal = user.walletBalance;
+        vouchersList = user.vouchers;
       }
     } else {
       const user = await User.mockStore.findById(userId);
@@ -418,12 +422,62 @@ async function creditUser(userId, amount, voucherCode, reason) {
           });
         }
         await User.mockStore.update(userId, { walletBalance: newBal, vouchers: newVouchers });
+        updatedBal = newBal;
+        vouchersList = newVouchers;
       }
+    }
+
+    // Broadcast instant wallet and user updates via Socket.io
+    try {
+      const io = req.app?.get('io');
+      if (io) {
+        io.emit('wallet_updated', { userId, walletBalance: updatedBal, vouchers: vouchersList });
+        io.emit('user_updated', { userId, walletBalance: updatedBal });
+      }
+    } catch (e) {
+      console.warn('[Support] socket emit warning:', e.message);
     }
   } catch (err) {
     console.warn('[Support] creditUser warning:', err.message);
   }
 }
+
+exports.closeTicket = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const closerRole = req.user?.role || req.headers['x-user-role'] || 'customer';
+    const closerName = req.user?.name || req.body.closerName || (closerRole === 'agent' ? 'Support Agent' : 'Customer');
+    const senderType = closerRole === 'agent' || closerRole === 'admin' ? 'agent' : 'customer';
+
+    let ticket = await findTicket(id);
+    if (!ticket) {
+      return res.status(404).json({ success: false, message: 'Ticket not found' });
+    }
+
+    const closeMsg = {
+      sender: senderType,
+      senderName: closerName,
+      text: `🔒 Conversation was closed by ${closerName}. Thank you for contacting ShopZone Customer Support. You can start a new inquiry anytime.`,
+      timestamp: new Date()
+    };
+
+    let updated;
+    if (ticket.save && typeof ticket.save === 'function') {
+      ticket.status = 'CLOSED';
+      ticket.messages.push(closeMsg);
+      await ticket.save();
+      updated = ticket;
+    } else {
+      await SupportTicket.mockStore.addMessage(ticket._id || id, closeMsg);
+      updated = await SupportTicket.mockStore.update(ticket._id || id, { status: 'CLOSED' });
+    }
+
+    broadcastTicketUpdate(req, updated);
+    return res.status(200).json({ success: true, message: 'Conversation closed successfully', data: updated });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
 
 exports.takeAgentAction = async (req, res) => {
   try {
@@ -443,14 +497,31 @@ exports.takeAgentAction = async (req, res) => {
     if (action === 'REFUND_APPROVED') {
       walletCredit = 500;
       voucherCode = `REFUND-${ticket.orderId}`;
-      await creditUser(ticket.userId, walletCredit, voucherCode, `Full Refund for Order #${ticket.orderId}`);
+      await creditUser(req, ticket.userId, walletCredit, voucherCode, `Full Refund for Order #${ticket.orderId}`);
       actionText = `🎉 Support Agent ${agentName} approved a FULL REFUND of ₹${walletCredit}. The amount has been credited directly to your ShopZone Wallet, and Voucher code [${voucherCode}] is active on your account!`;
     } else if (action === 'REPLACEMENT_DISPATCHED') {
-      actionText = `📦 Support Agent ${agentName} has dispatched a FREE REPLACEMENT for this product. Tracking details will be sent to your email.`;
+      const trackingRef = `EXCH-${Date.now().toString().slice(-6)}`;
+      try {
+        const Order = require('../../order-service/models/Order');
+        if (isDbConnected()) {
+          await Order.findByIdAndUpdate(ticket.orderId, {
+            replacementStatus: 'Replacement Dispatched - Free Exchange Dispatched',
+            replacementTrackingId: trackingRef
+          });
+        } else {
+          await Order.mockStore.updateStatus(ticket.orderId, 'PROCESSING', {
+            replacementStatus: 'Replacement Dispatched - Free Exchange Dispatched',
+            replacementTrackingId: trackingRef
+          });
+        }
+      } catch (e) {
+        console.warn('[Support] replacement order update notice:', e.message);
+      }
+      actionText = `📦 Support Agent ${agentName} has dispatched a FREE REPLACEMENT for this product. Replacement Tracking ID: [${trackingRef}]. Status updated in your Order History!`;
     } else if (action === 'GOODWILL_CREDIT') {
       walletCredit = 200;
       voucherCode = 'SUPPORT200';
-      await creditUser(ticket.userId, walletCredit, voucherCode, 'Customer Goodwill Credit');
+      await creditUser(req, ticket.userId, walletCredit, voucherCode, 'Customer Goodwill Credit');
       actionText = `🏷️ Support Agent ${agentName} credited ₹${walletCredit} to your ShopZone Wallet! Voucher [${voucherCode}] has been added to your profile for your next checkout.`;
     } else {
       actionText = `✅ Support Agent ${agentName} marked this complaint as RESOLVED. Note: ${note || 'Issue addressed with customer.'}`;

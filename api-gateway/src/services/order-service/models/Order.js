@@ -36,7 +36,9 @@ const orderSchema = new mongoose.Schema(
       type: String,
       enum: ['UNPAID', 'PAID', 'FAILED', 'REFUNDED'],
       default: 'UNPAID'
-    }
+    },
+    replacementStatus: { type: String, default: null },
+    replacementTrackingId: { type: String, default: null }
   },
   {
     timestamps: true
@@ -84,9 +86,11 @@ Order.mockStore = {
   async updateStatus(id, status, paymentDetails = {}) {
     const order = inMemoryOrders.find((o) => o._id === id);
     if (!order) return null;
-    order.status = status;
+    if (status) order.status = status;
     if (paymentDetails.paymentId) order.paymentId = paymentDetails.paymentId;
     if (paymentDetails.paymentStatus) order.paymentStatus = paymentDetails.paymentStatus;
+    if (paymentDetails.replacementStatus) order.replacementStatus = paymentDetails.replacementStatus;
+    if (paymentDetails.replacementTrackingId) order.replacementTrackingId = paymentDetails.replacementTrackingId;
     order.updatedAt = new Date();
     return order;
   }
