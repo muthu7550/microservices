@@ -78,7 +78,10 @@ exports.register = async (req, res) => {
       // Broadcast new user registration for admin auto-update
       try {
         const io = req.app?.get('io');
-        if (io) io.emit('user_registered', { user: userResponse });
+        if (io) {
+          io.emit('user_registered', { user: userResponse });
+          io.emit('user_updated', { user: userResponse, userId: userResponse._id, role: userResponse.role });
+        }
       } catch (e) {}
 
       const token = generateToken(user);
@@ -98,7 +101,10 @@ exports.register = async (req, res) => {
       // Broadcast new user registration for admin auto-update
       try {
         const io = req.app?.get('io');
-        if (io) io.emit('user_registered', { user });
+        if (io) {
+          io.emit('user_registered', { user });
+          io.emit('user_updated', { user, userId: user._id || user.id, role: user.role });
+        }
       } catch (e) {}
 
       const token = generateToken(user);
@@ -132,13 +138,20 @@ exports.login = async (req, res) => {
           email: 'admin@ecommerce.test',
           password: 'AdminPassword123!',
           role: 'admin',
-          isVerified: true
+          isVerified: true,
+          isBlocked: false
         });
         user = await User.findOne({ email: normalizedEmail }).select('+password');
       }
 
       if (!user) {
         return res.status(401).json({ success: false, message: 'Invalid email or password' });
+      }
+
+      // Automatically unblock admin if accidentally blocked
+      if (user.role === 'admin' && user.isBlocked) {
+        user.isBlocked = false;
+        await user.save({ validateBeforeSave: false });
       }
 
       // Check if user is blocked
@@ -170,13 +183,19 @@ exports.login = async (req, res) => {
           email: 'admin@ecommerce.test',
           password: 'AdminPassword123!',
           role: 'admin',
-          isVerified: true
+          isVerified: true,
+          isBlocked: false
         });
         user = await User.mockStore.findOneByEmail(normalizedEmail, true);
       }
 
       if (!user) {
         return res.status(401).json({ success: false, message: 'Invalid email or password' });
+      }
+
+      // Automatically unblock admin if accidentally blocked
+      if (user.role === 'admin' && user.isBlocked) {
+        user = await User.mockStore.update(user._id || user.id, { isBlocked: false });
       }
 
       // Check if user is blocked
@@ -450,6 +469,15 @@ exports.verifySeller = async (req, res) => {
 exports.blockUser = async (req, res) => {
   try {
     const { id } = req.params;
+    const currentUserId = req.user?.id || req.user?._id;
+
+    // Prevent blocking an administrator account or self-blocking
+    let target = await findUserSafely(id);
+    if (!target) return res.status(404).json({ success: false, message: 'User not found' });
+
+    if (target.role === 'admin' || target.email === 'admin@ecommerce.test' || (currentUserId && String(id) === String(currentUserId))) {
+      return res.status(400).json({ success: false, message: 'Cannot block an administrator account or yourself' });
+    }
 
     let user;
     if (isDbConnected()) {
@@ -468,6 +496,7 @@ exports.blockUser = async (req, res) => {
           userId: id,
           message: 'Your account has been suspended/blocked by an administrator.'
         });
+        io.emit('user_updated', { userId: id, isBlocked: true });
       }
     } catch (e) {
       console.warn('[blockUser] socket notice:', e.message);
