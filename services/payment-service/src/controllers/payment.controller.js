@@ -2,8 +2,8 @@ const mongoose = require('mongoose');
 const axios = require('axios');
 const Payment = require('../models/Payment');
 
-const ORDER_SERVICE_URL = process.env.ORDER_SERVICE_URL || 'http://127.0.0.1:5003';
-const NOTIFICATION_SERVICE_URL = process.env.NOTIFICATION_SERVICE_URL || 'http://127.0.0.1:5005';
+const ORDER_SERVICE_URL = process.env.ORDER_SERVICE_URL || 'https://microservices-mu.vercel.app';
+const NOTIFICATION_SERVICE_URL = process.env.NOTIFICATION_SERVICE_URL || 'https://microservices-mu.vercel.app';
 
 const isDbConnected = () => mongoose.connection.readyState === 1;
 

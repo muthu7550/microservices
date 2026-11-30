@@ -228,7 +228,7 @@ exports.getSellerOrders = async (req, res) => {
     let sellerProductIds = [];
     try {
       const axios = require('axios');
-      const PRODUCT_SERVICE_URL = process.env.PRODUCT_SERVICE_URL || 'http://127.0.0.1:5002';
+      const PRODUCT_SERVICE_URL = process.env.PRODUCT_SERVICE_URL || 'https://microservices-mu.vercel.app';
       const prodRes = await axios.get(`${PRODUCT_SERVICE_URL}/api/products`, {
         headers: { 'x-user-id': sellerId, 'x-user-role': 'seller' },
         timeout: 2000

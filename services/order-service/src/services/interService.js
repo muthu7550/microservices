@@ -1,8 +1,8 @@
 const axios = require('axios');
 
-const PRODUCT_SERVICE_URL = process.env.PRODUCT_SERVICE_URL || 'http://127.0.0.1:5002';
-const PAYMENT_SERVICE_URL = process.env.PAYMENT_SERVICE_URL || 'http://127.0.0.1:5004';
-const NOTIFICATION_SERVICE_URL = process.env.NOTIFICATION_SERVICE_URL || 'http://127.0.0.1:5005';
+const PRODUCT_SERVICE_URL = process.env.PRODUCT_SERVICE_URL || 'https://microservices-mu.vercel.app';
+const PAYMENT_SERVICE_URL = process.env.PAYMENT_SERVICE_URL || 'https://microservices-mu.vercel.app';
+const NOTIFICATION_SERVICE_URL = process.env.NOTIFICATION_SERVICE_URL || 'https://microservices-mu.vercel.app';
 
 // Inter-service helper to fetch product info
 exports.fetchProduct = async (productId) => {

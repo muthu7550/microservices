@@ -22,18 +22,14 @@ const PORT = process.env.PORT || process.env.PORT_GATEWAY || 5000;
 // Security & Parsing Middlewares
 const allowedOrigins = [
   'https://micro-frontend-red.vercel.app',
-  'http://localhost:3000',
-  'http://localhost:3001',
-  'http://localhost:3002',
-  'http://localhost:3003',
-  'http://localhost:3004'
+  'https://microservices-mu.vercel.app'
 ];
 app.use(cors({
   origin: function (origin, callback) {
     if (!origin || allowedOrigins.includes(origin) || origin.endsWith('.vercel.app')) {
       callback(null, true);
     } else {
-      callback(null, true); // Permissive fallback to prevent breaking other environments
+      callback(null, true); // Permissive fallback to prevent breaking any client
     }
   },
   credentials: true,
@@ -114,30 +110,30 @@ app.get('/', (req, res) => {
         
         <div class="grid">
           <div class="card">
-            <h3>User & Auth Service (:5001)</h3>
+            <h3>User & Auth Service</h3>
             <p><code>POST /api/auth/register</code></p>
             <p><code>POST /api/auth/login</code></p>
             <p><code>GET  /api/users/profile</code></p>
           </div>
           <div class="card">
-            <h3>Product Catalog (:5002)</h3>
+            <h3>Product Catalog</h3>
             <p><code>GET  /api/products</code></p>
             <p><code>GET  /api/products/:id</code></p>
             <p><code>POST /api/products</code> (Admin)</p>
           </div>
           <div class="card">
-            <h3>Cart & Orders (:5003)</h3>
+            <h3>Cart & Orders</h3>
             <p><code>GET  /api/orders/cart</code></p>
             <p><code>POST /api/orders/cart</code></p>
             <p><code>POST /api/orders</code> (Checkout)</p>
           </div>
           <div class="card">
-            <h3>Payment Service (:5004)</h3>
+            <h3>Payment Service</h3>
             <p><code>POST /api/payments/process</code></p>
             <p><code>GET  /api/payments/order/:id</code></p>
           </div>
           <div class="card">
-            <h3>Notification Service (:5005)</h3>
+            <h3>Notification Service</h3>
             <p><code>GET  /api/notifications/my</code></p>
             <p><code>PUT  /api/notifications/:id/read</code></p>
           </div>
@@ -156,6 +152,33 @@ app.use((err, req, res, next) => {
     message: err.message || 'Internal Gateway Error'
   });
 });
+
+// Connect to MongoDB Atlas in background & seed admin
+try {
+  const userDb = require('./src/services/user-service/config/db');
+  userDb().then(async (connected) => {
+    if (connected) {
+      try {
+        const User = require('./src/services/user-service/models/User');
+        const existing = await User.findOne({ email: 'admin@ecommerce.test' });
+        if (!existing) {
+          await User.create({
+            name: 'Super Admin',
+            email: 'admin@ecommerce.test',
+            password: 'AdminPassword123!',
+            role: 'admin',
+            isVerified: true
+          });
+          console.log('[API Gateway] Default admin verified/seeded.');
+        }
+      } catch (e) {
+        console.warn('[API Gateway] Admin check notice:', e.message);
+      }
+    }
+  });
+} catch (e) {
+  console.warn('[API Gateway] Background DB connection notice:', e.message);
+}
 
 const server = app.listen(PORT, () => {
   console.log(`[API Gateway] Running and listening on port ${PORT}`);
