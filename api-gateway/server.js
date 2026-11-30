@@ -15,6 +15,8 @@ const productRoutes = require('./src/routes/product.routes');
 const orderRoutes = require('./src/routes/order.routes');
 const paymentRoutes = require('./src/routes/payment.routes');
 const notificationRoutes = require('./src/routes/notification.routes');
+const supportRoutes = require('./src/services/support-service/routes/support.routes');
+const reviewRoutes = require('./src/services/support-service/routes/review.routes');
 
 const app = express();
 const PORT = process.env.PORT || process.env.PORT_GATEWAY || 5000;
@@ -60,6 +62,8 @@ app.use('/api/products', productRoutes);
 app.use('/api/orders', orderRoutes);
 app.use('/api/payments', paymentRoutes);
 app.use('/api/notifications', notificationRoutes);
+app.use('/api/support', supportRoutes);
+app.use('/api/reviews', reviewRoutes);
 
 // Gateway Health & Overview Endpoint
 app.get('/health', (req, res) => {
@@ -170,6 +174,18 @@ try {
             isVerified: true
           });
           console.log('[API Gateway] Default admin verified/seeded.');
+        }
+
+        const existingAgent = await User.findOne({ email: 'agent@ecommerce.test' });
+        if (!existingAgent) {
+          await User.create({
+            name: 'Customer Support Agent',
+            email: 'agent@ecommerce.test',
+            password: 'AgentPassword123!',
+            role: 'agent',
+            isVerified: true
+          });
+          console.log('[API Gateway] Default support agent seeded: agent@ecommerce.test / AgentPassword123!');
         }
       } catch (e) {
         console.warn('[API Gateway] Admin check notice:', e.message);

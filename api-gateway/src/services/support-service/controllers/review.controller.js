@@ -1,0 +1,80 @@
+const mongoose = require('mongoose');
+const Review = require('../models/Review');
+
+const isDbConnected = () => mongoose.connection.readyState === 1;
+
+exports.createOrUpdateReview = async (req, res) => {
+  try {
+    const { orderId, productId, productName, rating, comment } = req.body;
+    const userId = req.user?.id || req.user?._id || req.headers['x-user-id'];
+    const userName = req.user?.name || req.body.userName || 'Customer';
+
+    if (!orderId) {
+      return res.status(400).json({ success: false, message: 'orderId is required' });
+    }
+    if (!rating || rating < 1 || rating > 5) {
+      return res.status(400).json({ success: false, message: 'Rating must be between 1 and 5 stars' });
+    }
+
+    const reviewData = {
+      orderId,
+      productId: productId || '',
+      productName: productName || 'Product',
+      userId,
+      userName,
+      rating: Number(rating),
+      comment: comment || ''
+    };
+
+    if (isDbConnected()) {
+      const existing = await Review.findOne({ orderId, userId });
+      let saved;
+      if (existing) {
+        existing.rating = Number(rating);
+        existing.comment = comment || '';
+        await existing.save();
+        saved = existing;
+      } else {
+        saved = await Review.create(reviewData);
+      }
+      return res.status(200).json({ success: true, message: 'Review saved', data: saved });
+    } else {
+      const saved = await Review.mockStore.create(reviewData);
+      return res.status(200).json({ success: true, message: 'Review saved', data: saved });
+    }
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+exports.getReviewByOrder = async (req, res) => {
+  try {
+    const { orderId } = req.params;
+    const userId = req.user?.id || req.user?._id || req.headers['x-user-id'];
+
+    if (isDbConnected()) {
+      const review = await Review.findOne({ orderId, userId });
+      return res.status(200).json({ success: true, data: review });
+    } else {
+      const review = await Review.mockStore.findOne({ orderId, userId });
+      return res.status(200).json({ success: true, data: review });
+    }
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+exports.getProductReviews = async (req, res) => {
+  try {
+    const { productId } = req.params;
+    if (isDbConnected()) {
+      const reviews = await Review.find({ productId }).sort({ createdAt: -1 });
+      return res.status(200).json({ success: true, count: reviews.length, data: reviews });
+    } else {
+      const reviews = await Review.mockStore.find({ productId });
+      return res.status(200).json({ success: true, count: reviews.length, data: reviews });
+    }
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};

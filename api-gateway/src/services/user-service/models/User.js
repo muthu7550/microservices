@@ -24,7 +24,7 @@ const userSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ['customer', 'seller', 'admin'],
+      enum: ['customer', 'seller', 'admin', 'agent'],
       default: 'customer'
     },
     gstn: {
@@ -98,6 +98,21 @@ const inMemoryUsers = [
     profileImage: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100',
     address: { street: '1 Admin Plaza', city: 'Tech City', state: 'CA', postalCode: '94016', country: 'USA' },
     phone: '+1-555-0100',
+    createdAt: new Date(),
+    updatedAt: new Date()
+  },
+  {
+    _id: 'mock_usr_agent_1',
+    name: 'Customer Support Agent',
+    email: 'agent@ecommerce.test',
+    password: bcrypt.hashSync('AgentPassword123!', 10),
+    role: 'agent',
+    gstn: '',
+    isVerified: true,
+    isBlocked: false,
+    profileImage: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=100',
+    address: { street: 'Support Center HQ', city: 'Bangalore', state: 'KA', postalCode: '560001', country: 'India' },
+    phone: '+91-9876543210',
     createdAt: new Date(),
     updatedAt: new Date()
   }
