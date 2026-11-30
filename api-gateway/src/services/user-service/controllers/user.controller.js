@@ -346,7 +346,10 @@ exports.getAllUsers = async (req, res) => {
 exports.verifySeller = async (req, res) => {
   try {
     const { id } = req.params;
+    const { status = 'approved', reason = '', checklist = {} } = req.body;
+    const isApproved = status === 'approved';
 
+    let updated;
     if (isDbConnected()) {
       const user = await User.findById(id);
       if (!user) return res.status(404).json({ success: false, message: 'User not found' });
@@ -354,9 +357,13 @@ exports.verifySeller = async (req, res) => {
         return res.status(400).json({ success: false, message: 'User is not a seller' });
       }
 
-      user.isVerified = true;
+      user.isVerified = isApproved;
+      user.verificationStatus = isApproved ? 'verified' : 'rejected';
+      if (!isApproved) {
+        user.rejectionReason = reason || 'Documents did not satisfy verification criteria';
+      }
       await user.save({ validateBeforeSave: false });
-      return res.status(200).json({ success: true, message: 'Seller verified successfully', data: user });
+      updated = user;
     } else {
       const user = await User.mockStore.findById(id);
       if (!user) return res.status(404).json({ success: false, message: 'User not found' });
@@ -364,9 +371,42 @@ exports.verifySeller = async (req, res) => {
         return res.status(400).json({ success: false, message: 'User is not a seller' });
       }
 
-      const updated = await User.mockStore.update(id, { isVerified: true });
-      return res.status(200).json({ success: true, message: 'Seller verified successfully', data: updated });
+      updated = await User.mockStore.update(id, {
+        isVerified: isApproved,
+        verificationStatus: isApproved ? 'verified' : 'rejected',
+        rejectionReason: !isApproved ? (reason || 'Verification rejected by administrator') : ''
+      });
     }
+
+    // Broadcast instant socket update across all open frontends and tabs
+    try {
+      const io = req.app?.get('io');
+      if (io) {
+        io.emit('user_verified', {
+          userId: id,
+          isVerified: isApproved,
+          status: isApproved ? 'verified' : 'rejected',
+          reason: reason || ''
+        });
+        io.emit('user_updated', {
+          userId: id,
+          isVerified: isApproved,
+          status: isApproved ? 'verified' : 'rejected'
+        });
+      }
+    } catch (e) {
+      console.warn('[verifySeller] socket notice:', e.message);
+    }
+
+    const actionMsg = isApproved
+      ? 'Seller account successfully activated and verified'
+      : 'Seller verification rejected';
+
+    return res.status(200).json({
+      success: true,
+      message: actionMsg,
+      data: updated
+    });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
@@ -376,15 +416,29 @@ exports.blockUser = async (req, res) => {
   try {
     const { id } = req.params;
 
+    let user;
     if (isDbConnected()) {
-      const user = await User.findByIdAndUpdate(id, { isBlocked: true }, { new: true });
-      if (!user) return res.status(404).json({ success: false, message: 'User not found' });
-      return res.status(200).json({ success: true, message: 'User blocked successfully', data: user });
+      user = await User.findByIdAndUpdate(id, { isBlocked: true }, { new: true });
     } else {
-      const updated = await User.mockStore.update(id, { isBlocked: true });
-      if (!updated) return res.status(404).json({ success: false, message: 'User not found' });
-      return res.status(200).json({ success: true, message: 'User blocked successfully', data: updated });
+      user = await User.mockStore.update(id, { isBlocked: true });
     }
+
+    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+
+    // Instantly notify and logout the blocked user over real-time WebSockets
+    try {
+      const io = req.app?.get('io');
+      if (io) {
+        io.emit('user_blocked', {
+          userId: id,
+          message: 'Your account has been suspended/blocked by an administrator.'
+        });
+      }
+    } catch (e) {
+      console.warn('[blockUser] socket notice:', e.message);
+    }
+
+    return res.status(200).json({ success: true, message: 'User blocked successfully', data: user });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
@@ -394,15 +448,25 @@ exports.unblockUser = async (req, res) => {
   try {
     const { id } = req.params;
 
+    let user;
     if (isDbConnected()) {
-      const user = await User.findByIdAndUpdate(id, { isBlocked: false }, { new: true });
-      if (!user) return res.status(404).json({ success: false, message: 'User not found' });
-      return res.status(200).json({ success: true, message: 'User unblocked successfully', data: user });
+      user = await User.findByIdAndUpdate(id, { isBlocked: false }, { new: true });
     } else {
-      const updated = await User.mockStore.update(id, { isBlocked: false });
-      if (!updated) return res.status(404).json({ success: false, message: 'User not found' });
-      return res.status(200).json({ success: true, message: 'User unblocked successfully', data: updated });
+      user = await User.mockStore.update(id, { isBlocked: false });
     }
+
+    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+
+    try {
+      const io = req.app?.get('io');
+      if (io) {
+        io.emit('user_unblocked', { userId: id });
+      }
+    } catch (e) {
+      console.warn('[unblockUser] socket notice:', e.message);
+    }
+
+    return res.status(200).json({ success: true, message: 'User unblocked successfully', data: user });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
