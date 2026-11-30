@@ -112,52 +112,86 @@ userSchema.methods.comparePassword = async function (enteredPassword) {
   return await bcrypt.compare(enteredPassword, this.password);
 };
 
-// In-memory fallback repository in case MongoDB is disconnected
-const inMemoryUsers = [
-  {
-    _id: 'mock_usr_admin_1',
-    name: 'Super Admin',
-    email: 'admin@ecommerce.test',
-    password: bcrypt.hashSync('AdminPassword123!', 10),
-    role: 'admin',
-    gstn: '',
-    isVerified: true,
-    isBlocked: false,
-    profileImage: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100',
-    address: { street: '1 Admin Plaza', city: 'Tech City', state: 'CA', postalCode: '94016', country: 'USA' },
-    phone: '+1-555-0100',
-    createdAt: new Date(),
-    updatedAt: new Date()
-  },
-  {
-    _id: 'mock_usr_agent_1',
-    name: 'Customer Support Agent',
-    email: 'agent@ecommerce.test',
-    password: bcrypt.hashSync('AgentPassword123!', 10),
-    role: 'agent',
-    gstn: '',
-    isVerified: true,
-    isBlocked: false,
-    profileImage: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=100',
-    address: { street: 'Support Center HQ', city: 'Bangalore', state: 'KA', postalCode: '560001', country: 'India' },
-    phone: '+91-9876543210',
-    createdAt: new Date(),
-    updatedAt: new Date()
+// In-memory + disk-backed fallback repository for serverless lambdas
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const STORE_FILE = path.join(os.tmpdir(), 'shopzone_users_store.json');
+
+function getDefaultUsers() {
+  return [
+    {
+      _id: 'mock_usr_admin_1',
+      name: 'Super Admin',
+      email: 'admin@ecommerce.test',
+      password: bcrypt.hashSync('AdminPassword123!', 10),
+      role: 'admin',
+      gstn: '',
+      isVerified: true,
+      isBlocked: false,
+      profileImage: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100',
+      address: { street: '1 Admin Plaza', city: 'Tech City', state: 'CA', postalCode: '94016', country: 'USA' },
+      phone: '+1-555-0100',
+      createdAt: new Date(),
+      updatedAt: new Date()
+    },
+    {
+      _id: 'mock_usr_agent_1',
+      name: 'Customer Support Agent',
+      email: 'agent@ecommerce.test',
+      password: bcrypt.hashSync('AgentPassword123!', 10),
+      role: 'agent',
+      gstn: '',
+      isVerified: true,
+      isBlocked: false,
+      profileImage: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=100',
+      address: { street: 'Support Center HQ', city: 'Bangalore', state: 'KA', postalCode: '560001', country: 'India' },
+      phone: '+91-9876543210',
+      createdAt: new Date(),
+      updatedAt: new Date()
+    }
+  ];
+}
+
+function loadUsers() {
+  try {
+    if (fs.existsSync(STORE_FILE)) {
+      const data = fs.readFileSync(STORE_FILE, 'utf8');
+      const parsed = JSON.parse(data);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed;
+      }
+    }
+  } catch (e) {
+    console.warn('[UserStore] load error, using memory default:', e.message);
   }
-];
-let mockIdCounter = 2;
+  return getDefaultUsers();
+}
+
+function persistUsers(users) {
+  try {
+    fs.writeFileSync(STORE_FILE, JSON.stringify(users, null, 2), 'utf8');
+  } catch (e) {
+    console.warn('[UserStore] persist error:', e.message);
+  }
+}
+
+let inMemoryUsers = loadUsers();
+let mockIdCounter = inMemoryUsers.length + 5;
 
 const User = mongoose.models.User || mongoose.model('User', userSchema);
 
 User.mockStore = {
   async create(data) {
+    inMemoryUsers = loadUsers();
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(data.password, salt);
     const role = data.role || 'customer';
     const user = {
-      _id: `mock_usr_${mockIdCounter++}`,
+      _id: `mock_usr_${mockIdCounter++}_${Date.now()}`,
       name: data.name,
-      email: data.email.toLowerCase(),
+      email: data.email.toLowerCase().trim(),
       password: hashedPassword,
       role: role,
       gstn: data.gstn || '',
@@ -176,12 +210,15 @@ User.mockStore = {
       updatedAt: new Date()
     };
     inMemoryUsers.push(user);
+    persistUsers(inMemoryUsers);
     const copy = { ...user };
     delete copy.password;
     return copy;
   },
   async findOneByEmail(email, includePassword = false) {
-    const user = inMemoryUsers.find((u) => u.email === email.toLowerCase());
+    inMemoryUsers = loadUsers();
+    const target = email.toLowerCase().trim();
+    const user = inMemoryUsers.find((u) => u.email.toLowerCase().trim() === target);
     if (!user) return null;
     if (includePassword) return user;
     const copy = { ...user };
@@ -189,13 +226,15 @@ User.mockStore = {
     return copy;
   },
   async findById(id) {
-    const user = inMemoryUsers.find((u) => u._id === id);
+    inMemoryUsers = loadUsers();
+    const user = inMemoryUsers.find((u) => String(u._id) === String(id) || String(u.id) === String(id));
     if (!user) return null;
     const copy = { ...user };
     delete copy.password;
     return copy;
   },
   async find() {
+    inMemoryUsers = loadUsers();
     return inMemoryUsers.map((u) => {
       const copy = { ...u };
       delete copy.password;
@@ -203,14 +242,17 @@ User.mockStore = {
     });
   },
   async update(id, updates) {
-    const index = inMemoryUsers.findIndex((u) => u._id === id);
+    inMemoryUsers = loadUsers();
+    const index = inMemoryUsers.findIndex((u) => String(u._id) === String(id) || String(u.id) === String(id));
     if (index === -1) return null;
     inMemoryUsers[index] = { ...inMemoryUsers[index], ...updates, updatedAt: new Date() };
+    persistUsers(inMemoryUsers);
     const copy = { ...inMemoryUsers[index] };
     delete copy.password;
     return copy;
   },
   async findOneByResetToken(token) {
+    inMemoryUsers = loadUsers();
     const user = inMemoryUsers.find(
       (u) => u.resetPasswordToken === token && u.resetPasswordExpires && u.resetPasswordExpires > Date.now()
     );
@@ -218,12 +260,14 @@ User.mockStore = {
     return user; // return with password for reset flow
   },
   async updatePassword(id, hashedPassword) {
-    const index = inMemoryUsers.findIndex((u) => u._id === id);
+    inMemoryUsers = loadUsers();
+    const index = inMemoryUsers.findIndex((u) => String(u._id) === String(id) || String(u.id) === String(id));
     if (index === -1) return null;
     inMemoryUsers[index].password = hashedPassword;
     inMemoryUsers[index].resetPasswordToken = undefined;
     inMemoryUsers[index].resetPasswordExpires = undefined;
     inMemoryUsers[index].updatedAt = new Date();
+    persistUsers(inMemoryUsers);
     const copy = { ...inMemoryUsers[index] };
     delete copy.password;
     return copy;
