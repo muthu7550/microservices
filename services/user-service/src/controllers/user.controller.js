@@ -700,7 +700,7 @@ exports.depositWallet = async (req, res) => {
   try {
     const userId = req.user?.id || req.user?._id || req.headers['x-user-id'];
     const userEmail = req.user?.email || req.headers['x-user-email'];
-    const { amount, method, transactionRef } = req.body;
+    const { amount, method, senderInfo, senderUpiId, senderAccount, senderIfsc, transactionRef } = req.body;
     const depAmount = Number(amount) || 0;
     if (depAmount <= 0) {
       return res.status(400).json({ success: false, message: 'Invalid deposit amount' });
@@ -710,7 +710,11 @@ exports.depositWallet = async (req, res) => {
       type: 'DEPOSIT',
       amount: depAmount,
       method: method || 'Instant Free UPI / QR Simulation',
-      description: `Wallet Deposit via ${method || 'Instant UPI Simulator'}`,
+      description: senderInfo ? `Wallet Deposit via ${senderInfo} to muthu3861406-5@oksbi` : `Wallet Deposit to muthu3861406-5@oksbi`,
+      senderUpiId: senderUpiId || '',
+      senderAccount: senderAccount || '',
+      senderIfsc: senderIfsc || '',
+      beneficiaryUpi: 'muthu3861406-5@oksbi',
       referenceId: transactionRef || `DEP-${Date.now().toString().slice(-6)}`,
       createdAt: new Date()
     };
